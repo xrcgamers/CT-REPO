@@ -1,0 +1,40 @@
+CARETTAKE MOBILE AUTH V1
+
+1. From mobile project root install SecureStore:
+
+   npx expo install expo-secure-store
+
+2. Delete the default starter route folder before extracting this package.
+
+   If your starter uses "app":
+     rmdir /s /q app
+
+   If your starter already uses "src\app":
+     rmdir /s /q src\app
+
+3. Extract this package into the mobile project root.
+
+4. Add this to .env:
+
+   EXPO_PUBLIC_API_BASE_URL=http://YOUR_BACKEND_HOST:3000/api/v1
+
+   IMPORTANT:
+   - Android emulator: normally use http://10.0.2.2:3000/api/v1
+   - iOS simulator on same Mac: http://localhost:3000/api/v1
+   - Physical phone: use your Windows PC LAN IP, for example:
+     http://192.168.1.20:3000/api/v1
+   - The phone and PC must be reachable on the same network for local testing.
+
+5. Apply tsconfig.patch.txt if your @ alias is not already configured.
+
+6. Start:
+
+   npx expo start -c
+
+FIRST TEST:
+- Open Activate caretaker account.
+- Use a real registered caretaker activation ID + 6-digit activation code from the backend email.
+- Create password.
+- Return to login.
+- Sign in with the caretaker email/phone + password.
+- CARETAKER should land in CareTake tabs.

@@ -1,0 +1,230 @@
+    return {
+      success: true,
+      data: updated,
+      readiness: await this.calculateReadiness(candidateId),
+    };
+  }
+
+  async register(
+    staffUserId: string,
+    candidateId: string,
+    dto: RegisterCandidateDto,
+    metadata: RequestMetadata,
+  ) {
+    const candidate = await this.requireCandidate(candidateId);
+
+    if (candidate.status === CandidateStatus.REGISTERED) {
+      throw new BadRequestException('Candidate is already registered');
+    }
+
+    const readiness = await this.calculateReadiness(candidateId);
+    if (!readiness.ready) {
+      throw new BadRequestException({
+        message: 'Candidate is not ready for registration',
+        readiness,
+      });
+    }
+
+    const email = (dto.email ?? candidate.email)?.trim().toLowerCase();
+    if (!email) {
+      throw new BadRequestException(
+        'An email address is required for caretaker account activation',
+      );
+    }
+
+    const duplicateUser = await this.prisma.user.findFirst({
+      where: {
+        OR: [{ phone: candidate.phone }, { email }],
+        deletedAt: null,
+      },
+      select: { id: true, role: true },
+    });
+
+    if (duplicateUser) {
+      throw new ConflictException(
+        `A ${duplicateUser.role} account already exists with this phone or email`,
+      );
+    }
+
+    const approvedServices =
+      await this.prisma.candidateServiceEligibility.findMany({
+        where: { candidateId },
+      });
+
+    if (approvedServices.length === 0) {
+      throw new BadRequestException(
+        'At least one approved service is required',
+      );
+    }
+
+    const publicCode = await this.generatePublicCode();
+    const activationCode = String(randomInt(100000, 1000000));
+    const activationHash = await bcrypt.hash(activationCode, 10);
+    const now = new Date();
+
+    const result = await this.prisma.$transaction(async (tx) => {
+      const user = await tx.user.create({
+        data: {
+          phone: candidate.phone,
+          email,
+          firstName: candidate.firstName,
+          lastName: candidate.lastName,
+          dateOfBirth: candidate.dateOfBirth,
+          role: Role.CARETAKER,
+          status: UserStatus.ACTIVE,
+          authProviders: [AuthProvider.EMAIL],
+          emailVerified: false,
+          phoneVerified: false,
+        },
+      });
+
+      const caretaker = await tx.caretakerProfile.create({
+        data: {
+          userId: user.id,
+          publicCode,
+          interviewReference: candidate.interviewReference,
+          gender: candidate.gender,
+          nationality: dto.nationality?.trim(),
+          residentialLocation: candidate.residentialLocation,
+          emergencyContact: dto.emergencyContact?.trim(),
+          emergencyPhone: dto.emergencyPhone?.trim(),
+          nationalIdNumber: dto.nationalIdNumber?.trim(),
+          tinNumber: dto.tinNumber?.trim(),
+          educationLevel: dto.educationLevel ?? candidate.educationLevel,
+          nursingBackground: dto.nursingBackground ?? false,
+          yearsOfExperience: candidate.yearsOfExperience ?? 0,
+          professionalBio: dto.professionalBio?.trim(),
+          operationalStatus: CaretakerStatus.INCOMPLETE_ACTIVATION,
+          availabilityStatus: AvailabilityStatus.OFFLINE,
+          registeredById: staffUserId,
+          registeredAt: now,
+          internalNotes:
+            dto.internalNotes?.trim() ?? candidate.internalNotes,
+          services: {
+            create: approvedServices.map((item) => ({
+              serviceType: item.serviceType,
+              approvedById: item.approvedById,
+              approvedAt: item.approvedAt,
+              notes: item.notes,
+              active: true,
+            })),
+          },
+          languages: dto.languages?.length
+            ? {
+                create: dto.languages.map((item) => ({
+                  languageCode: item.languageCode.trim().toLowerCase(),
+                  languageName: item.languageName.trim(),
+                })),
+              }
+            : undefined,
+        },
+        include: {
+          services: true,
+          languages: true,
+        },
+      });
+
+      await tx.companyAgreement.updateMany({
+        where: {
+          candidateId,
+          status: {
+            in: [
+              CompanyAgreementStatus.VERIFIED,
+              CompanyAgreementStatus.ACTIVE,
+            ],
+          },
+        },
+        data: {
+          caretakerId: caretaker.id,
+          status: CompanyAgreementStatus.ACTIVE,
+        },
+      });
+
+      await tx.caretakerCandidate.update({
+        where: { id: candidateId },
+        data: {
+          email,
+          status: CandidateStatus.REGISTERED,
+          registeredById: staffUserId,
+          registeredAt: now,
+          registrationReadyAt: candidate.registrationReadyAt ?? now,
+          convertedCaretakerId: caretaker.id,
+        },
+      });
+
+      const otp = await tx.oTP.create({
+        data: {
+          userId: user.id,
+          destination: email,
+          codeHash: activationHash,
+          type: OTPType.CARETAKER_ACTIVATION,
+          expiresAt: new Date(now.getTime() + 24 * 60 * 60 * 1000),
+          maxAttempts: 5,
+          ipAddress: metadata.ipAddress,
+          userAgent: metadata.userAgent,
+        },
+      });
+
+      const actor = await tx.user.findUnique({
+        where: { id: staffUserId },
+        select: { role: true },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          actorId: staffUserId,
+          actorRole: actor?.role,
+          action: 'CT_CANDIDATE_REGISTERED',
+          entityType: 'CaretakerProfile',
+          entityId: caretaker.id,
+          ipAddress: metadata.ipAddress,
+          userAgent: metadata.userAgent,
+          afterValues: {
+            candidateId,
+            userId: user.id,
+            publicCode,
+            interviewReference: candidate.interviewReference,
+            services: approvedServices.map((item) => item.serviceType),
+          } as Prisma.InputJsonValue,
+        },
+      });
+
+      return {
+        candidateId,
+        caretaker,
+        activationId: otp.id,
+      };
+    });
+
+    try {
+      await this.mailer.sendActivation(email, activationCode, publicCode);
+    } catch (error) {
+      throw error;
+    }
+
+    return {
+      success: true,
+      message:
+        'Caretaker registered. Activation instructions sent by email.',
+      data: {
+        candidateId: result.candidateId,
+        caretakerId: result.caretaker.id,
+        publicCode: result.caretaker.publicCode,
+        activationId: result.activationId,
+        operationalStatus: result.caretaker.operationalStatus,
+        services: result.caretaker.services,
+        languages: result.caretaker.languages,
+      },
+    };
+  }
+
+  async resendActivation(
+    staffUserId: string,
+    caretakerId: string,
+    metadata: RequestMetadata,
+  ) {
+    const caretaker = await this.prisma.caretakerProfile.findUnique({
+      where: { id: caretakerId },
+      include: { user: true },
+    });
+

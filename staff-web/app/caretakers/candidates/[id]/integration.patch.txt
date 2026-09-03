@@ -1,0 +1,16 @@
+In app/caretakers/candidates/[id]/page.tsx:
+
+1. Add:
+
+import { CompanyAgreementPanel } from '@/components/company-agreement-panel';
+
+2. Replace the existing static "Signed Agreement" section with:
+
+<CompanyAgreementPanel
+  candidateId={id}
+  onChanged={load}
+/>
+
+This is important because onChanged={load} refreshes candidate readiness after an agreement is uploaded or verified.
+
+After verification the backend readiness check should see a VERIFIED agreement and remove the agreement blocker.

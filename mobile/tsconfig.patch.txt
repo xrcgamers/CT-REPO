@@ -1,0 +1,24 @@
+Your tsconfig.json must support the @ alias.
+
+If create-expo-app already includes:
+  "extends": "expo/tsconfig.base"
+
+add/keep:
+
+{
+  "extends": "expo/tsconfig.base",
+  "compilerOptions": {
+    "strict": true,
+    "paths": {
+      "@/*": [
+        "./src/*"
+      ]
+    }
+  },
+  "include": [
+    "**/*.ts",
+    "**/*.tsx",
+    ".expo/types/**/*.ts",
+    "expo-env.d.ts"
+  ]
+}

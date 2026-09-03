@@ -1,0 +1,21 @@
+Add these imports to caretaker-registration.module.ts:
+
+import { PrivateStorageModule } from '../private-storage/private-storage.module';
+import { CompanyAgreementController } from './company-agreement.controller';
+import { CompanyAgreementService } from './company-agreement.service';
+
+Then:
+1. Add PrivateStorageModule to imports:
+   imports: [StaffAuthModule, PrivateStorageModule],
+
+2. Add CompanyAgreementController to controllers.
+
+3. Add CompanyAgreementService to providers.
+
+4. Optionally export CompanyAgreementService if another module will call it.
+
+IMPORTANT:
+PrivateStorageModule must export PrivateStorageService.
+If it does not already, add:
+  exports: [PrivateStorageService]
+to src/modules/private-storage/private-storage.module.ts
