@@ -18,6 +18,9 @@ import type {
 } from '@/types/booking';
 
 const STORAGE_KEY_PREFIX =
+  'caretake.client.booking-session.v2';
+
+const LEGACY_STORAGE_KEY_PREFIX =
   'caretake.client.booking-draft.v1';
 
 function getStorageKey(
@@ -27,6 +30,9 @@ function getStorageKey(
 }
 
 export interface BookingDraft {
+  bookingSessionId?: string;
+  createdAt?: string;
+  updatedAt?: string;
   serviceType?: ServiceType;
   bookingMode?: BookingMode;
   careRecipientId?: string;
@@ -52,6 +58,10 @@ interface BookingDraftContextValue {
   patchDraft(
     values: Partial<BookingDraft>,
   ): void;
+
+  startNewDraft(
+    values?: Partial<BookingDraft>,
+  ): string;
 
   resetDraft(): void;
 
@@ -132,19 +142,45 @@ export function BookingDraftProvider({
         const storageKey =
           getStorageKey(clientId);
 
-        const stored =
+        const currentStored =
           await readStoredDraft(
             storageKey,
           );
+
+        const legacyStorageKey =
+          `${LEGACY_STORAGE_KEY_PREFIX}:${clientId}`;
+
+        const legacyStored =
+          currentStored
+            ? null
+            : await readStoredDraft(
+                legacyStorageKey,
+              );
+
+        const stored =
+          currentStored ?? legacyStored;
 
         if (!mounted) {
           return;
         }
 
         if (stored) {
+          const now =
+            new Date().toISOString();
+
           setDraft({
             ...initialDraft,
             ...stored,
+
+            bookingSessionId:
+              stored.bookingSessionId ??
+              createBookingSessionId(),
+
+            createdAt:
+              stored.createdAt ?? now,
+
+            updatedAt:
+              stored.updatedAt ?? now,
 
             activityNames:
               Array.isArray(
@@ -159,6 +195,12 @@ export function BookingDraftProvider({
                 ? stored.notes
                 : '',
           });
+
+          if (legacyStored) {
+            await removeStoredDraft(
+              legacyStorageKey,
+            );
+          }
         } else {
           setDraft({
             ...initialDraft,
@@ -247,12 +289,46 @@ export function BookingDraftProvider({
             return;
           }
 
-          setDraft(
-            (current) => ({
+          setDraft((current) => {
+            const now =
+              new Date().toISOString();
+
+            return {
               ...current,
+              bookingSessionId:
+                current.bookingSessionId ??
+                createBookingSessionId(),
+              createdAt:
+                current.createdAt ?? now,
               ...values,
-            }),
-          );
+              updatedAt: now,
+            };
+          });
+        },
+
+        startNewDraft(
+          values:
+            Partial<BookingDraft> = {},
+        ) {
+          const bookingSessionId =
+            createBookingSessionId();
+
+          if (!clientId) {
+            return bookingSessionId;
+          }
+
+          const now =
+            new Date().toISOString();
+
+          setDraft({
+            ...initialDraft,
+            ...values,
+            bookingSessionId,
+            createdAt: now,
+            updatedAt: now,
+          });
+
+          return bookingSessionId;
         },
 
         resetDraft() {
@@ -269,6 +345,10 @@ export function BookingDraftProvider({
 
           void removeStoredDraft(
             storageKey,
+          );
+
+          void removeStoredDraft(
+            `${LEGACY_STORAGE_KEY_PREFIX}:${clientId}`,
           );
         },
 
@@ -313,7 +393,7 @@ function isBookingDraftStarted(
   draft: BookingDraft,
 ) {
   return Boolean(
-    draft.serviceType ||
+      draft.serviceType ||
       draft.bookingMode ||
       draft.careRecipientId ||
       draft.serviceLocationId ||
@@ -324,6 +404,15 @@ function isBookingDraftStarted(
       draft.notes.trim().length >
         0,
   );
+}
+
+function createBookingSessionId() {
+  const randomPart =
+    Math.random()
+      .toString(36)
+      .slice(2, 12);
+
+  return `booking_${Date.now().toString(36)}_${randomPart}`;
 }
 
 function inferResumeRoute(
