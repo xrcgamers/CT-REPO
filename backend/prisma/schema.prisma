@@ -1,0 +1,686 @@
+ generator client {
+   provider = "prisma-client-js"
+ }
+ 
+ datasource db {
+   provider = "postgresql"
+   url      = env("DATABASE_URL")
+ }
+ 
+ model User {
+   id                   String            @id @default(cuid())
+   phone                String?           @unique
+   email                String?           @unique
+   appleId              String?           @unique
+   googleId             String?           @unique
+   firstName            String
+   lastName             String
+   dateOfBirth          DateTime?
+   profilePhoto         String?
+   bio                  String?
+   password             String?
+   authProviders        AuthProvider[]
+   emailVerified        Boolean           @default(false)
+   phoneVerified        Boolean           @default(false)
+   role                 Role              @default(CLIENT)
+   status               UserStatus        @default(ACTIVE)
+   isActive             Boolean           @default(true)
+   isVerified           Boolean           @default(false)
+   lastLoginAt          DateTime?
+   lastLoginMethod      String?
+   loginAttempts        Int               @default(0)
+   lockedUntil          DateTime?
+   preferredLanguage    String            @default("en")
+   notificationsEnabled Boolean           @default(true)
+   marketingEmails      Boolean           @default(false)
+   smsNotifications     Boolean           @default(true)
+   pushNotifications    Boolean           @default(true)
+   address              String?
+   lastLocationLat      Float?
+   lastLocationLng      Float?
+   lastLocationAt       DateTime?
+   locationTrackingEnabled Boolean @default(false)
+   locationShareWithClients Boolean @default(true)
+   city                 String?
+   district             String?
+   latitude             Float?
+   longitude            Float?
+   createdAt            DateTime          @default(now())
+   updatedAt            DateTime          @updatedAt
+   deletedAt            DateTime?
+   
+   // Relations
+   auditLogs            AuditLog[]
+   bookings             Booking[]
+   caretakerProfile     CaretakerProfile?
+   clientProfile        ClientProfile?
+   commissions          Commission[]
+   contracts            Contract[]
+   devices              Device[]
+   feedback             Feedback[]
+   loginHistory         LoginHistory[]
+   notifications        Notification[]
+   otps                 OTP[]
+   payments             Payment[]
+   supportTickets       SupportTicket[]
+   refreshTokens        RefreshToken[]      // ← FIXED: camelCase
+   locationHistory      LocationHistory[]   // ← Already correct
+ 
+   @@index([phone])
+   @@index([email])
+   @@index([role])
+   @@index([status])
+   @@index([createdAt])
+   @@map("users")
+ }
+ 
+ model ClientProfile {
+   id               String   @id @default(cuid())
+   userId           String   @unique
+   address          String?
+   city             String?
+   district         String?
+   preferredGender  Gender?
+   specialNeeds     String?
+   emergencyContact String?
+   emergencyPhone   String?
+   preferredTime    String?
+   recurringNeeds   Boolean  @default(false)
+   notes            String?
+   familySize       Int?
+   childrenCount    Int?
+   elderlyCount     Int?
+   createdAt        DateTime @default(now())
+   updatedAt        DateTime @updatedAt
+   user             User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+ 
+   @@map("client_profiles")
+ }
+ 
+ model CaretakerProfile {
+   id                String             @id @default(cuid())
+   userId            String             @unique
+   dateOfBirth       DateTime?
+   gender            Gender?
+   nationality       String?
+   nidaNumber        String?
+   tinNumber         String?
+   educationLevel    EducationLevel?
+   nursingBackground Boolean            @default(false)
+   yearsOfExperience Int?               @default(0)
+   specializations   String?
+   languages         String?
+   availability      AvailabilityStatus @default(AVAILABLE)
+   availableHours    String?
+   shiftPreference   ShiftPreference?
+   availableDays     String?
+   rating            Float              @default(0)
+   totalJobs         Int                @default(0)
+   totalHours        Int                @default(0)
+   completionRate    Float              @default(100)
+   hourlyRate        Float?
+   bankName          String?
+   bankAccountNumber String?
+   mobileMoneyNumber String?
+   contractSigned    Boolean            @default(true)
+   contractSignedAt  DateTime?          @default(now())
+   contractExpiry    DateTime?
+   contractFileUrl   String?
+   notes             String?
+   internalNotes     String?
+   createdAt         DateTime           @default(now())
+   updatedAt         DateTime           @updatedAt
+   bookings          Booking[]
+   user              User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+   commissions       Commission[]
+   contracts         Contract[]
+   documents         Document[]
+   feedback          Feedback[]
+   payments          Payment[]
+ 
+   @@map("caretaker_profiles")
+ }
+ 
+ model Document {
+   id                String           @id @default(cuid())
+   caretakerId       String
+   type              DocumentType
+   url               String
+   fileName          String
+   fileSize          Int?
+   mimeType          String?
+   verified          Boolean          @default(true)
+   verifiedBy        String?
+   verifiedAt        DateTime?        @default(now())
+   verificationNotes String?
+   expiryDate        DateTime?
+   isExpired         Boolean          @default(false)
+   createdAt         DateTime         @default(now())
+   updatedAt         DateTime         @updatedAt
+   caretaker         CaretakerProfile @relation(fields: [caretakerId], references: [id], onDelete: Cascade)
+ 
+   @@index([caretakerId])
+   @@index([type])
+   @@map("documents")
+ }
+ 
+ model Booking {
+   id                 String            @id @default(cuid())
+   clientId           String
+   caretakerId        String?
+   serviceType        ServiceType
+   status             BookingStatus     @default(PENDING)
+   hoursRequired      Int
+   startTime          DateTime
+   endTime            DateTime
+   address            String?
+   city               String?
+   district           String?
+   specialNeeds       String?
+   preferredGender    Gender?
+   preferredLanguage  String?
+   baseRate           Float
+   overtimeRate       Float?
+   totalAmount        Float
+   overtimeHours      Int               @default(0)
+   serviceFee         Float             @default(0)
+   discount           Float             @default(0)
+   finalAmount        Float
+   isRecurring        Boolean           @default(false)
+   recurrencePattern  String?
+   checkInTime        DateTime?
+   checkInLocation    String?
+   checkOutTime       DateTime?
+   checkOutLocation   String?
+   clientNotes        String?
+   caretakerNotes     String?
+   adminNotes         String?
+   createdAt          DateTime          @default(now())
+   updatedAt          DateTime          @updatedAt
+   cancelledAt        DateTime?
+   cancellationReason String?
+   cancelledBy        String?
+   contractId         String?
+   ctLocationLat      Float?
+   ctLocationLng      Float?
+   ctLocationAt       DateTime?
+   clientLocationLat  Float?
+   clientLocationLng  Float?
+   caretaker          CaretakerProfile? @relation(fields: [caretakerId], references: [id])
+   client             User              @relation(fields: [clientId], references: [id])
+   contract           Contract?         @relation(fields: [contractId], references: [id])
+   feedback           Feedback?
+   payment            Payment?
+ 
+   @@index([clientId])
+   @@index([caretakerId])
+   @@index([status])
+   @@index([serviceType])
+   @@index([startTime])
+   @@map("bookings")
+ }
+ 
+ model Feedback {
+   id              String           @id @default(cuid())
+   bookingId       String           @unique
+   clientId        String
+   caretakerId     String
+   rating          Int
+   punctuality     Int?
+   professionalism Int?
+   communication   Int?
+   skillLevel      Int?
+   comment         String?
+   clientObserved  Boolean          @default(false)
+   categories      String?
+   createdAt       DateTime         @default(now())
+   updatedAt       DateTime         @updatedAt
+   booking         Booking          @relation(fields: [bookingId], references: [id])
+   caretaker       CaretakerProfile @relation(fields: [caretakerId], references: [id])
+   client          User             @relation(fields: [clientId], references: [id])
+ 
+   @@index([clientId])
+   @@index([caretakerId])
+   @@index([rating])
+   @@map("feedback")
+ }
+ 
+ model Payment {
+   id               String           @id @default(cuid())
+   bookingId        String           @unique
+   caretakerId      String
+   userId           String
+   amount           Float
+   commission       Float
+   netAmount        Float
+   provider         PaymentProvider?
+   transactionId    String?
+   status           PaymentStatus    @default(PENDING)
+   paidAt           DateTime?
+   commissionPaidAt DateTime?
+   metadata         Json?
+   notes            String?
+   createdAt        DateTime         @default(now())
+   updatedAt        DateTime         @updatedAt
+   commissions      Commission[]
+   booking          Booking          @relation(fields: [bookingId], references: [id])
+   caretaker        CaretakerProfile @relation(fields: [caretakerId], references: [id])
+   user             User             @relation(fields: [userId], references: [id])
+ 
+   @@index([caretakerId])
+   @@index([userId])
+   @@index([status])
+   @@map("payments")
+ }
+ 
+ model Commission {
+   id            String           @id @default(cuid())
+   caretakerId   String
+   userId        String
+   paymentId     String?
+   amount        Float
+   rate          Float
+   dueDate       DateTime
+   paidDate      DateTime?
+   status        PaymentStatus    @default(PENDING)
+   transactionId String?
+   periodStart   DateTime?
+   periodEnd     DateTime?
+   notes         String?
+   createdAt     DateTime         @default(now())
+   updatedAt     DateTime         @updatedAt
+   caretaker     CaretakerProfile @relation(fields: [caretakerId], references: [id])
+   payment       Payment?         @relation(fields: [paymentId], references: [id])
+   user          User             @relation(fields: [userId], references: [id])
+ 
+   @@index([caretakerId])
+   @@index([userId])
+   @@index([status])
+   @@map("commissions")
+ }
+ 
+ model Contract {
+   id                  String           @id @default(cuid())
+   clientId            String
+   caretakerId         String
+   type                ContractType
+   daysPerWeek         Int
+   hoursPerDay         Int
+   startDate           DateTime
+   endDate             DateTime?
+   price               Float
+   recurring           Boolean          @default(false)
+   autoRenew           Boolean          @default(false)
+   schedule            String?
+   status              ContractStatus   @default(ACTIVE)
+   renewedAt           DateTime?
+   renewalCount        Int              @default(0)
+   notes               String?
+   specialInstructions String?
+   createdAt           DateTime         @default(now())
+   updatedAt           DateTime         @updatedAt
+   terminatedAt        DateTime?
+   terminationReason   String?
+   bookings            Booking[]
+   caretaker           CaretakerProfile @relation(fields: [caretakerId], references: [id])
+   client              User             @relation(fields: [clientId], references: [id])
+ 
+   @@index([clientId])
+   @@index([caretakerId])
+   @@index([status])
+   @@index([startDate])
+   @@map("contracts")
+ }
+ 
+ model OTP {
+   id          String    @id @default(cuid())
+   userId      String
+   code        String
+   type        OTPType
+   channel     String?
+   expiresAt   DateTime
+   isUsed      Boolean   @default(false)
+   usedAt      DateTime?
+   attempts    Int       @default(0)
+   maxAttempts Int       @default(5)
+   lockedUntil DateTime?
+   ipAddress   String?
+   userAgent   String?
+   createdAt   DateTime  @default(now())
+   updatedAt   DateTime  @updatedAt
+   user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+ 
+   @@index([userId])
+   @@index([code])
+   @@index([expiresAt])
+   @@index([isUsed])
+   @@map("otps")
+ }
+ 
+ model LoginHistory {
+   id         String   @id @default(cuid())
+   userId     String
+   method     String
+   success    Boolean
+   ipAddress  String?
+   userAgent  String?
+   deviceInfo String?
+   location   String?
+   createdAt  DateTime @default(now())
+   user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+ 
+   @@index([userId])
+   @@index([createdAt])
+   @@map("login_histories")
+ }
+ 
+ model Device {
+   id           String   @id @default(cuid())
+   userId       String
+   deviceId     String   @unique
+   platform     String
+   pushToken    String?
+   appVersion   String?
+   osVersion    String?
+   deviceModel  String?
+   isActive     Boolean  @default(true)
+   lastActiveAt DateTime @default(now())
+   createdAt    DateTime @default(now())
+   updatedAt    DateTime @updatedAt
+   user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+ 
+   @@index([userId])
+   @@index([deviceId])
+   @@map("devices")
+ }
+ 
+ model Notification {
+   id            String              @id @default(cuid())
+   userId        String
+   type          NotificationType
+   title         String
+   body          String
+   data          Json?
+   channel       NotificationChannel @default(IN_APP)
+   isRead        Boolean             @default(false)
+   readAt        DateTime?
+   isDelivered   Boolean             @default(false)
+   deliveredAt   DateTime?
+   isClicked     Boolean             @default(false)
+   clickedAt     DateTime?
+   referenceId   String?
+   referenceType String?
+   createdAt     DateTime            @default(now())
+   scheduledFor  DateTime?
+   expiresAt     DateTime?
+   updatedAt     DateTime            @updatedAt
+   user          User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+ 
+   @@index([userId])
+   @@index([type])
+   @@index([isRead])
+   @@index([createdAt])
+   @@map("notifications")
+ }
+ 
+ model SystemConfig {
+   id          String   @id @default(cuid())
+   key         String   @unique
+   value       Json
+   description String?
+   category    String?
+   isPublic    Boolean  @default(false)
+   createdBy   String?
+   updatedBy   String?
+   createdAt   DateTime @default(now())
+   updatedAt   DateTime @updatedAt
+ 
+   @@map("system_configs")
+ }
+ 
+ model SupportTicket {
+   id          String    @id @default(cuid())
+   userId      String
+   assignedTo  String?
+   subject     String
+   description String
+   category    String?
+   priority    String?
+   status      String    @default("OPEN")
+   resolution  String?
+   resolvedAt  DateTime?
+   closedAt    DateTime?
+   createdAt   DateTime  @default(now())
+   updatedAt   DateTime  @updatedAt
+   user        User      @relation(fields: [userId], references: [id])
+ 
+   @@index([userId])
+   @@index([status])
+   @@map("support_tickets")
+ }
+ 
+ model AuditLog {
+   id         String   @id @default(cuid())
+   action     String
+   entityType String
+   entityId   String
+   userId     String?
+   oldValues  Json?
+   newValues  Json?
+   ipAddress  String?
+   userAgent  String?
+   notes      String?
+   createdAt  DateTime @default(now())
+   user       User?    @relation(fields: [userId], references: [id])
+ 
+   @@index([entityType])
+   @@index([entityId])
+   @@index([userId])
+   @@index([createdAt])
+   @@map("audit_logs")
+ }
+ 
+ model AnalyticsDaily {
+   id                String   @id @default(cuid())
+   date              DateTime @unique
+   newClients        Int      @default(0)
+   newCaretakers     Int      @default(0)
+   totalUsers        Int      @default(0)
+   activeUsers       Int      @default(0)
+   totalBookings     Int      @default(0)
+   completedBookings Int      @default(0)
+   cancelledBookings Int      @default(0)
+   revenue           Float    @default(0)
+   commission        Float    @default(0)
+   babyCareCount     Int      @default(0)
+   elderCareCount    Int      @default(0)
+   homeCleaningCount Int      @default(0)
+   createdAt         DateTime @default(now())
+   updatedAt         DateTime @updatedAt
+ 
+   @@map("analytics_daily")
+ }
+ 
+ model Blacklist {
+   id        String   @id @default(cuid())
+   identifier String  @unique
+   type      BlacklistType
+   userId    String?
+   reason    String?  @db.Text
+   createdBy String
+   createdAt DateTime @default(now())
+   expiresAt DateTime?
+ 
+   @@map("blacklist")
+ }
+ 
+ model RefreshToken {
+   id        String   @id @default(cuid())
+   token     String   @unique
+   userId    String
+   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+   expiresAt DateTime
+   isRevoked Boolean  @default(false)
+   createdAt DateTime @default(now())
+   updatedAt DateTime @updatedAt
+ 
+   @@index([userId])
+   @@index([token])
+   @@map("refresh_tokens")
+ }
+ 
+ model LocationHistory {
+   id        String   @id @default(cuid())
+   userId    String
+   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+   latitude  Float
+   longitude Float
+   accuracy  Float?
+   timestamp DateTime @default(now())
+   
+   @@index([userId])
+   @@index([timestamp])
+   @@map("location_history")
+ }
+ 
+ // ============================================================
+ // ENUMS
+ // ============================================================
+ 
+ enum Role {
+   CLIENT
+   CARETAKER
+   ADMIN
+ }
+ 
+ enum UserStatus {
+   ACTIVE
+   SUSPENDED
+   INACTIVE
+ }
+ 
+ enum AuthProvider {
+   PHONE
+   EMAIL
+   APPLE
+   GOOGLE
+ }
+ 
+ enum Gender {
+   MALE
+   FEMALE
+   OTHER
+ }
+ 
+ enum EducationLevel {
+   NONE
+   PRIMARY
+   SECONDARY
+   CERTIFICATE
+   DIPLOMA
+   DEGREE
+   MASTERS
+   PHD
+ }
+ 
+ enum AvailabilityStatus {
+   AVAILABLE
+   BUSY
+   UNAVAILABLE
+ }
+ 
+ enum ShiftPreference {
+   DAY
+   NIGHT
+   ANY
+ }
+ 
+ enum DocumentType {
+   CONTRACT
+   ACADEMIC_CERTIFICATE
+   NATIONAL_ID
+   PASSPORT_PHOTO
+   POLICE_CLEARANCE
+   MEDICAL_CERTIFICATE
+   REFERENCE_LETTER
+   TRAINING_CERTIFICATE
+   FIRST_AID_CERT
+   CPR_CERT
+ }
+ 
+ enum ServiceType {
+   BABY_CARE
+   ELDER_CARE
+   HOME_CLEANING
+   SPECIAL_NEEDS_CARE
+ }
+ 
+ enum BookingStatus {
+   PENDING
+   ASSIGNED
+   IN_PROGRESS
+   COMPLETED
+   CANCELLED
+   NO_SHOW
+ }
+ 
+ enum PaymentStatus {
+   PENDING
+   COMPLETED
+   FAILED
+   REFUNDED
+ }
+ 
+ enum PaymentProvider {
+   MTN_MOMO
+   AIRTEL_MONEY
+   CASH
+   BANK_TRANSFER
+ }
+ 
+ enum OTPType {
+   LOGIN
+   VERIFY_PHONE
+   VERIFY_EMAIL
+   RESET_PASSWORD
+   TWO_FACTOR
+ }
+ 
+ enum ContractType {
+   THREE_DAY
+   FIVE_DAY
+   MONTHLY
+   CUSTOM
+ }
+ 
+ enum ContractStatus {
+   ACTIVE
+   EXPIRED
+   CANCELLED
+   PENDING_RENEWAL
+ }
+ 
+ enum NotificationType {
+   BOOKING_ASSIGNED
+   BOOKING_REMINDER
+   BOOKING_COMPLETED
+   BOOKING_CANCELLED
+   CT_CREATED
+   PAYMENT_RECEIVED
+   COMMISSION_DUE
+   FEEDBACK_REQUEST
+   EMERGENCY_ALERT
+   SYSTEM_UPDATE
+ }
+ 
+ enum NotificationChannel {
+   IN_APP
+   PUSH
+   SMS
+   EMAIL
+ }
+ 
+ enum BlacklistType {
+   PHONE
+   EMAIL
+ }
