@@ -4,6 +4,9 @@ on:
   push:
     branches:
       - codex/compile-stabilization
+  pull_request:
+    branches:
+      - main
   workflow_dispatch:
 
 jobs:
