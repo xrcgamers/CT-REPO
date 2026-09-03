@@ -14,14 +14,35 @@ const serviceMap: Record<string, ServiceType> = {
 };
 
 export default function ServiceScreen() {
-  const params = useLocalSearchParams<{ service?: string }>();
-  const { patchDraft } = useBookingDraft();
+  const params = useLocalSearchParams<{
+    service?: string;
+    bookingSessionId?: string;
+  }>();
+  const {
+    draft,
+    patchDraft,
+    startNewDraft,
+  } = useBookingDraft();
   const title = params.service || 'Care service';
   const serviceType = serviceMap[title];
 
   function continueBooking() {
     if (!serviceType) return;
-    patchDraft({ serviceType });
+
+    const belongsToCurrentSession =
+      !!params.bookingSessionId &&
+      params.bookingSessionId ===
+        draft.bookingSessionId;
+
+    if (
+      params.bookingSessionId &&
+      !belongsToCurrentSession
+    ) {
+      startNewDraft({ serviceType });
+    } else {
+      patchDraft({ serviceType });
+    }
+
     router.replace('/(client)/booking-when');
   }
 

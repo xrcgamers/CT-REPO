@@ -4,33 +4,40 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { CaretakeLogo } from '@/components/caretake-logo';
 import { useAuth } from '@/context/auth-context';
+import { useBookingDraft } from '@/context/booking-draft-context';
 import { theme } from '@/lib/theme';
+import type { ServiceType } from '@/types/booking';
 
 const services = [
   {
     title: 'Baby Care',
     description: 'Trusted support for infants and young children.',
     mark: 'B',
+    serviceType: 'BABY_CARE' as ServiceType,
   },
   {
     title: 'Elderly Care',
     description: 'Compassionate assistance for older family members.',
     mark: 'E',
+    serviceType: 'ELDERLY_CARE' as ServiceType,
   },
   {
     title: 'Special Needs Care',
     description: 'Personalised support built around individual needs.',
     mark: 'S',
+    serviceType: 'SPECIAL_NEEDS_CARE' as ServiceType,
   },
   {
     title: 'Home Care',
     description: 'Reliable help with care needs at home.',
     mark: 'H',
+    serviceType: 'HOME_CARE' as ServiceType,
   },
 ];
 
 export default function CareTakeHome() {
   const { session } = useAuth();
+  const { startNewDraft } = useBookingDraft();
   const firstName = session?.user.firstName?.trim();
 
   return (
@@ -73,12 +80,21 @@ export default function CareTakeHome() {
                 styles.serviceCard,
                 pressed && styles.pressed,
               ]}
-              onPress={() =>
+              onPress={() => {
+                const bookingSessionId =
+                  startNewDraft({
+                    serviceType:
+                      service.serviceType,
+                  });
+
                 router.push({
                   pathname: '/(client)/service',
-                  params: { service: service.title },
-                })
-              }
+                  params: {
+                    service: service.title,
+                    bookingSessionId,
+                  },
+                });
+              }}
             >
               <View style={styles.serviceMark}>
                 <Text style={styles.serviceMarkText}>{service.mark}</Text>
