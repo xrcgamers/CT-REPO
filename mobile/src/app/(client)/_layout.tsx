@@ -109,6 +109,7 @@ export default function ClientLayout() {
 
         <Tabs.Screen name="index" options={{ href: null }} />
         <Tabs.Screen name="service" options={{ href: null }} />
+        <Tabs.Screen name="booking-workspace" options={{ href: null }} />
         <Tabs.Screen name="booking-when" options={{ href: null }} />
         <Tabs.Screen name="booking-recipient" options={{ href: null }} />
         <Tabs.Screen name="booking-recipient-form" options={{ href: null }} />
