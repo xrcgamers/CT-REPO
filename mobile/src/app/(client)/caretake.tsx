@@ -88,7 +88,7 @@ export default function CareTakeHome() {
                   });
 
                 router.push({
-                  pathname: '/(client)/service',
+                  pathname: '/(client)/booking-workspace',
                   params: {
                     service: service.title,
                     bookingSessionId,
