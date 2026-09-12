@@ -1,3 +1,4 @@
+import { typography as careTypography } from '@/design/typography';
 import {
   useMemo,
   useState,
@@ -31,9 +32,7 @@ import {
   useAuth,
 } from '@/context/auth-context';
 
-import {
-  theme,
-} from '@/lib/theme';
+import { mobileTheme as theme } from '@/features/mobile/ui/theme';
 
 type FieldName =
   | 'firstName'
@@ -328,7 +327,7 @@ await signIn(
 );
 
 router.replace(
-  '/(client)/caretake',
+  '/(client)/home',
 );
     } catch (error) {
       setFormError(
@@ -630,8 +629,7 @@ router.replace(
               {submitting ? (
                 <ActivityIndicator
                   color={
-                    theme.colors
-                      .midnight
+                    theme.colors.background
                   }
                 />
               ) : (
@@ -733,7 +731,7 @@ function Field({
       <TextInput
         {...inputProps}
         placeholderTextColor={
-          theme.colors.muted
+          theme.colors.textSecondary
         }
         style={[
           styles.input,
@@ -825,7 +823,7 @@ const styles =
     safe: {
       flex: 1,
       backgroundColor:
-        theme.colors.midnight,
+        theme.colors.background,
     },
 
     content: {
@@ -846,10 +844,9 @@ const styles =
     },
 
     backText: {
+    ...careTypography.body,
       color:
         theme.colors.primary,
-      fontSize: 15,
-      fontWeight: '700',
     },
 
     header: {
@@ -858,29 +855,23 @@ const styles =
     },
 
     eyebrow: {
+    ...careTypography.label,
       color:
         theme.colors.primary,
-      fontSize: 12,
-      fontWeight: '800',
-      letterSpacing: 1.4,
     },
 
     title: {
+    ...careTypography.headline,
       marginTop: 9,
       color:
-        theme.colors.white,
-      fontSize: 34,
-      lineHeight: 40,
-      fontWeight: '800',
-      letterSpacing: -1,
+        theme.colors.surface,
     },
 
     subtitle: {
+    ...careTypography.headline,
       marginTop: 10,
       color:
-        theme.colors.muted,
-      fontSize: 15,
-      lineHeight: 22,
+        theme.colors.textSecondary,
     },
 
     errorBanner: {
@@ -889,16 +880,15 @@ const styles =
       borderRadius: 14,
       borderWidth: 1,
       borderColor:
-        theme.colors.error,
+        theme.colors.danger,
       backgroundColor:
-        theme.colors.card,
+        theme.colors.surface,
     },
 
     errorBannerText: {
+    ...careTypography.body,
       color:
-        theme.colors.error,
-      fontSize: 14,
-      lineHeight: 20,
+        theme.colors.danger,
     },
 
     form: {
@@ -919,13 +909,13 @@ const styles =
     },
 
     label: {
+    ...careTypography.label,
       color:
-        theme.colors.white,
-      fontSize: 14,
-      fontWeight: '700',
+        theme.colors.surface,
     },
 
     input: {
+    ...careTypography.body,
       minHeight: 52,
       paddingHorizontal: 15,
       borderRadius: 14,
@@ -933,29 +923,26 @@ const styles =
       borderColor:
         theme.colors.border,
       backgroundColor:
-        theme.colors.card,
+        theme.colors.surface,
       color:
-        theme.colors.white,
-      fontSize: 16,
+        theme.colors.surface,
     },
 
     inputError: {
       borderColor:
-        theme.colors.error,
+        theme.colors.danger,
     },
 
     fieldError: {
+    ...careTypography.body,
       color:
-        theme.colors.error,
-      fontSize: 12,
-      lineHeight: 17,
+        theme.colors.danger,
     },
 
     hint: {
+    ...careTypography.caption,
       color:
-        theme.colors.muted,
-      fontSize: 12,
-      lineHeight: 17,
+        theme.colors.textSecondary,
     },
 
     consentRow: {
@@ -977,7 +964,7 @@ const styles =
       borderColor:
         theme.colors.border,
       backgroundColor:
-        theme.colors.card,
+        theme.colors.surface,
     },
 
     checkboxChecked: {
@@ -988,24 +975,22 @@ const styles =
     },
 
     checkmark: {
+    ...careTypography.body,
       color:
-        theme.colors.midnight,
-      fontSize: 14,
-      fontWeight: '900',
+        theme.colors.background,
     },
 
     consentText: {
+    ...careTypography.body,
       flex: 1,
       color:
-        theme.colors.muted,
-      fontSize: 13,
-      lineHeight: 20,
+        theme.colors.textSecondary,
     },
 
     consentAction: {
+    ...careTypography.button,
       color:
         theme.colors.primary,
-      fontWeight: '700',
     },
 
     submitButton: {
@@ -1028,10 +1013,9 @@ const styles =
     },
 
     submitText: {
+    ...careTypography.body,
       color:
-        theme.colors.midnight,
-      fontSize: 16,
-      fontWeight: '800',
+        theme.colors.background,
     },
 
     signInRow: {
@@ -1044,15 +1028,14 @@ const styles =
     },
 
     signInPrompt: {
+    ...careTypography.body,
       color:
-        theme.colors.muted,
-      fontSize: 14,
+        theme.colors.textSecondary,
     },
 
     signInLink: {
+    ...careTypography.button,
       color:
         theme.colors.primary,
-      fontSize: 14,
-      fontWeight: '800',
     },
   });

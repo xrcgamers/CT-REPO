@@ -1,3 +1,4 @@
+import { typography as careTypography } from '@/design/typography';
 import { useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -20,7 +21,7 @@ import {
   validateIdentifier,
   validateLoginPassword,
 } from '@/lib/auth-validation';
-import { theme } from '@/lib/theme';
+import { mobileTheme as theme } from '@/features/mobile/ui/theme';
 
 type Touched = {
   identifier: boolean;
@@ -67,9 +68,9 @@ export default function LoginScreen() {
       const session = await signIn(identifier, password);
 
       if (session.user.role === 'CARETAKER') {
-        router.replace('/(caretaker)');
+        router.replace('/(caretaker)/caretake');
       } else {
-        router.replace('/(client)');
+        router.replace('/(client)/home');
       }
     } catch (error) {
       if (error instanceof ApiError) {
@@ -144,7 +145,7 @@ export default function LoginScreen() {
                   }
                   onSubmitEditing={() => passwordRef.current?.focus()}
                   placeholder="name@example.com or 07XXXXXXXX"
-                  placeholderTextColor={theme.colors.muted}
+                  placeholderTextColor={theme.colors.textSecondary}
                   style={[
                     styles.input,
                     visibleIdentifierError && styles.inputInvalid,
@@ -184,7 +185,7 @@ export default function LoginScreen() {
                     }
                     onSubmitEditing={handleSubmit}
                     placeholder="Enter your password"
-                    placeholderTextColor={theme.colors.muted}
+                    placeholderTextColor={theme.colors.textSecondary}
                     style={styles.passwordInput}
                   />
                   <Pressable
@@ -225,7 +226,7 @@ export default function LoginScreen() {
                 ]}
               >
                 {submitting ? (
-                  <ActivityIndicator color={theme.colors.midnight} />
+                  <ActivityIndicator color={theme.colors.background} />
                 ) : (
                   <Text style={styles.submitText}>{submitLabel}</Text>
                 )}
@@ -260,7 +261,7 @@ export default function LoginScreen() {
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
-  safe: { flex: 1, backgroundColor: theme.colors.midnight },
+  safe: { flex: 1, backgroundColor: theme.colors.background },
   scroll: {
     flexGrow: 1,
     justifyContent: 'center',
@@ -271,7 +272,7 @@ const styles = StyleSheet.create({
     width: '100%',
     maxWidth: 520,
     alignSelf: 'center',
-    backgroundColor: theme.colors.onyx,
+    backgroundColor: theme.colors.surface,
     borderWidth: 1,
     borderColor: theme.colors.border,
     borderRadius: theme.radius.lg,
@@ -280,19 +281,15 @@ const styles = StyleSheet.create({
   },
   heading: { marginTop: 25, marginBottom: 24 },
   title: {
-    color: theme.colors.white,
+    ...careTypography.headline,
+    color: theme.colors.text,
     textAlign: 'center',
-    fontSize: 30,
-    lineHeight: 36,
-    fontWeight: '800',
-    letterSpacing: -0.8,
   },
   subtitle: {
+    ...careTypography.headline,
     marginTop: 8,
-    color: theme.colors.muted,
+    color: theme.colors.textSecondary,
     textAlign: 'center',
-    fontSize: 15,
-    lineHeight: 22,
   },
   serverError: {
     marginBottom: 18,
@@ -303,26 +300,24 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(231,76,60,0.10)',
   },
   serverErrorText: {
-    color: '#FFB5AC',
-    fontSize: 13,
-    lineHeight: 19,
+    ...careTypography.body,
+    color: theme.colors.danger,
   },
   form: { gap: 17 },
   label: {
+    ...careTypography.label,
     marginBottom: 8,
     color: theme.colors.textSecondary,
-    fontSize: 14,
-    fontWeight: '700',
   },
   input: {
+    ...careTypography.body,
     minHeight: 54,
     paddingHorizontal: 15,
     borderRadius: theme.radius.sm,
     borderWidth: 1,
-    borderColor: '#384555',
-    backgroundColor: theme.colors.midnight,
-    color: theme.colors.white,
-    fontSize: 16,
+    borderColor: theme.colors.border,
+    backgroundColor: theme.colors.background,
+    color: theme.colors.text,
   },
   passwordWrap: {
     minHeight: 54,
@@ -330,15 +325,15 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     borderRadius: theme.radius.sm,
     borderWidth: 1,
-    borderColor: '#384555',
-    backgroundColor: theme.colors.midnight,
+    borderColor: theme.colors.border,
+    backgroundColor: theme.colors.background,
   },
   passwordInput: {
+    ...careTypography.body,
     flex: 1,
     minHeight: 52,
     paddingLeft: 15,
-    color: theme.colors.white,
-    fontSize: 16,
+    color: theme.colors.text,
   },
   showButton: {
     minWidth: 58,
@@ -347,22 +342,19 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   showText: {
+    ...careTypography.body,
     color: theme.colors.primaryLight,
-    fontSize: 13,
-    fontWeight: '800',
   },
-  inputInvalid: { borderColor: theme.colors.error },
+  inputInvalid: { borderColor: theme.colors.danger },
   errorText: {
+    ...careTypography.body,
     marginTop: 6,
-    color: '#FF9C91',
-    fontSize: 12,
-    lineHeight: 18,
+    color: theme.colors.danger,
   },
   helper: {
+    ...careTypography.caption,
     marginTop: 6,
-    color: theme.colors.muted,
-    fontSize: 11,
-    lineHeight: 17,
+    color: theme.colors.textSecondary,
   },
   forgot: {
     alignSelf: 'flex-end',
@@ -370,9 +362,8 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   forgotText: {
+    ...careTypography.body,
     color: theme.colors.primaryLight,
-    fontSize: 13,
-    fontWeight: '700',
   },
   submit: {
     minHeight: 56,
@@ -384,9 +375,8 @@ const styles = StyleSheet.create({
   submitDisabled: { opacity: 0.45 },
   pressed: { opacity: 0.82, transform: [{ scale: 0.99 }] },
   submitText: {
-    color: theme.colors.midnight,
-    fontSize: 16,
-    fontWeight: '900',
+    ...careTypography.body,
+    color: theme.colors.background,
   },
   footer: {
     marginTop: 25,
@@ -394,11 +384,10 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
     justifyContent: 'center',
   },
-  footerMuted: { color: theme.colors.muted, fontSize: 13 },
+  footerMuted: {...careTypography.caption, color: theme.colors.textSecondary},
   footerLink: {
+    ...careTypography.button,
     color: theme.colors.primaryLight,
-    fontSize: 13,
-    fontWeight: '800',
   },
   activate: {
     marginTop: 17,
@@ -407,8 +396,8 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   activateText: {
+    ...careTypography.body,
     color: theme.colors.textSecondary,
-    fontSize: 12,
     textDecorationLine: 'underline',
   },
 });

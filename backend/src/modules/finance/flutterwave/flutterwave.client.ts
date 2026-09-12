@@ -65,12 +65,16 @@ export class FlutterwaveClient {
               input.currency,
             redirect_url:
               redirectUrl,
+            payment_options:
+              input.currency === 'UGX'
+                ? 'mobilemoneyuganda'
+                : undefined,
             customer: {
               email:
                 input.customer.email,
               name:
                 input.customer.name,
-              phonenumber:
+              phone_number:
                 input.customer.phoneNumber,
             },
             customizations: {

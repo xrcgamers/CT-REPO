@@ -1,70 +1,6 @@
 import { authenticatedRequest } from '@/lib/authenticated-request';
 import type { ServiceType } from '@/types/booking';
 
-export type CaretakerTransportLegMode =
-  | 'WALK'
-  | 'BODA'
-  | 'PUBLIC_TAXI'
-  | 'OWN_TRANSPORT';
-
-export interface CaretakerTransportJourneyLeg {
-  id: string;
-  sequence: number;
-  mode: CaretakerTransportLegMode;
-
-  originLatitude: number;
-  originLongitude: number;
-
-  destinationLatitude: number;
-  destinationLongitude: number;
-
-  originTaxiNodeId?: string | null;
-  destinationTaxiNodeId?: string | null;
-
-  distanceMeters: number;
-  durationSeconds: number;
-  amount: number;
-
-  routeProvider?: string | null;
-  calculationDetails?: unknown;
-}
-
-export interface CaretakerOperationalJourney {
-  id: string;
-
-  status:
-    | 'ESTIMATED'
-    | 'SELECTED'
-    | 'REPLACED';
-
-  purpose:
-    | 'MATCHING_QUOTE'
-    | 'OPERATIONAL_ROUTE';
-
-  locationBasis:
-    | 'GENERALIZED_CLIENT_LOCATION'
-    | 'EXACT_CLIENT_LOCATION';
-
-  billable: boolean;
-
-  totalDistanceMeters: number;
-  totalDurationSeconds: number;
-  totalTransportAmount: number;
-
-  finalLegDistanceMeters: number;
-  transferCount: number;
-
-  routeProvider?: string | null;
-
-  pricingPolicyId?: string | null;
-  pricingPolicyVersion?: number | null;
-
-  calculatedAt: string;
-  selectedAt?: string | null;
-
-  legs: CaretakerTransportJourneyLeg[];
-}
-
 export interface CaretakerAssignmentOffer {
   id: string;
   bookingId: string;
@@ -273,9 +209,6 @@ export interface CaretakerAssignment {
       latitude: number;
       longitude: number;
     };
-
-    transportJourneys?: CaretakerOperationalJourney[];
-
     activities: Array<{
       id: string;
       title: string;
@@ -331,47 +264,22 @@ export async function listCaretakerAssignments(
   );
 }
 
-// =========================================================
-// CT TRANSPORT AVAILABILITY
-// =========================================================
 
-export type CaretakerTransportMode =
-  | 'BODA'
-  | 'PUBLIC_TAXI'
-  | 'OWN_TRANSPORT';
-
-export async function getCaretakerTransportModes(
+export async function withdrawCaretakerAssignment(
   accessToken: string,
+  assignmentId: string,
+  reason: string,
 ) {
   return request<{
     success: true;
-    data: {
-      modes: CaretakerTransportMode[];
-    };
+    message: string;
+    data: { bookingId: string; assignmentId: string };
   }>(
-    '/mobile/caretaker/transport-modes',
-    accessToken,
-  );
-}
-
-export async function updateCaretakerTransportModes(
-  accessToken: string,
-  modes: CaretakerTransportMode[],
-) {
-  return request<{
-    success: true;
-    data: {
-      modes: CaretakerTransportMode[];
-    };
-  }>(
-    '/mobile/caretaker/transport-modes',
+    `/mobile/caretaker/assignments/active/${encodeURIComponent(assignmentId)}/withdraw`,
     accessToken,
     {
-      method: 'PUT',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ modes }),
+      method: 'POST',
+      body: JSON.stringify({ reason: reason.trim() }),
     },
   );
 }

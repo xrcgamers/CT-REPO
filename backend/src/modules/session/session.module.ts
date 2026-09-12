@@ -16,12 +16,20 @@ import {
 import {
   SessionService,
 } from './session.service';
+import {
+  ActivitiesModule,
+} from '../activities/activities.module';
+import {
+  CommunicationsModule,
+} from '../communications/communications.module';
 
 @Module({
   imports: [
     BullModule.registerQueue({
       name: SESSION_QUEUE,
     }),
+    ActivitiesModule,
+    CommunicationsModule,
   ],
   controllers: [
     SessionController,

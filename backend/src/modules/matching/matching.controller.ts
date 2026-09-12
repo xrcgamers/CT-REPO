@@ -3,6 +3,7 @@ import {
   Get,
   Param,
   Post,
+  Body,
   Req,
   UseGuards,
 } from '@nestjs/common';
@@ -10,6 +11,7 @@ import {
 import { Role } from '@prisma/client';
 
 import { MatchingService } from './matching.service';
+import { WithdrawAssignmentDto } from './dto/withdraw-assignment.dto';
 
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
@@ -57,6 +59,20 @@ listMyAssignments(
     return this.matchingService.acceptOffer(
       req.user.id,
       attemptId,
+    );
+  }
+
+
+  @Post('active/:assignmentId/withdraw')
+  withdrawAcceptedAssignment(
+    @Req() req: AuthenticatedRequest,
+    @Param('assignmentId') assignmentId: string,
+    @Body() dto: WithdrawAssignmentDto,
+  ) {
+    return this.matchingService.withdrawAcceptedAssignment(
+      req.user.id,
+      assignmentId,
+      dto.reason,
     );
   }
 

@@ -1,12 +1,7 @@
-import {
-  IsString,
-  MaxLength,
-  MinLength,
-} from 'class-validator';
+import { IsString, MinLength } from 'class-validator';
 
 export class CancelContractSessionDto {
   @IsString()
   @MinLength(3)
-  @MaxLength(1000)
-  reason: string;
+  reason!: string;
 }

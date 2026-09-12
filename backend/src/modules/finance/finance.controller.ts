@@ -82,9 +82,9 @@ export class FinanceController {
   }
 
   @Post(
-    'sessions/:sessionId/physical-payment',
+    'sessions/:sessionId/physical-payment/confirm-received',
   )
-  declarePhysicalPayment(
+  confirmSessionPhysicalPaymentReceived(
     @Req()
     req: AuthenticatedRequest,
     @Param('sessionId')
@@ -93,7 +93,7 @@ export class FinanceController {
     dto: DeclarePhysicalPaymentDto,
   ) {
     return this.financeService
-      .declareBookingPhysicalPayment(
+      .confirmBookingPhysicalPaymentReceived(
         req.user.id,
         req.user.role,
         sessionId,
@@ -119,6 +119,26 @@ export class FinanceController {
         paymentId,
         dto,
       );
+  }
+
+  @Get('earnings')
+  caretakerEarnings(
+    @Req() req: AuthenticatedRequest,
+  ) {
+    return this.financeService.getCaretakerEarnings(
+      req.user.id,
+      req.user.role,
+    );
+  }
+
+  @Get('settlement-status')
+  settlementStatus(
+    @Req() req: AuthenticatedRequest,
+  ) {
+    return this.financeService.getCaretakerSettlementStatus(
+      req.user.id,
+      req.user.role,
+    );
   }
 
   @Get('commission-obligations')

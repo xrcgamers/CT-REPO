@@ -18,6 +18,8 @@ import {
   TransportPricingService,
 } from './transport-pricing.service';
 
+import { DistanceAllowanceService } from './distance-allowance.service';
+
 @Module({
   controllers: [
     PricingController,
@@ -27,11 +29,13 @@ import {
   providers: [
     PricingService,
     TransportPricingService,
+    DistanceAllowanceService,
   ],
 
   exports: [
     PricingService,
     TransportPricingService,
+    DistanceAllowanceService,
   ],
 })
 export class PricingModule {}

@@ -7,6 +7,7 @@ import {
 import { PrismaService } from '../../database/prisma.service';
 import {
   AvailabilityStatus,
+  BookingStatus,
   CaretakerStatus,
   ServiceType,
   UserStatus,
@@ -175,6 +176,7 @@ export class ClientService {
         totalJobs: true,
         yearsOfExperience: true,
         professionalBio: true,
+        availabilityStatus: true,
 
         currentLatitude: true,
         currentLongitude: true,
@@ -263,6 +265,17 @@ export class ClientService {
 
           professionalBio:
             caretaker.professionalBio,
+
+          availabilityStatus:
+            caretaker.availabilityStatus,
+
+          /*
+           * This means CareTake has activated this Caretaker and
+           * approved the requested service. It is intentionally not
+           * a claim that every private verification document is public.
+           */
+          verificationStatus:
+            'CARETAKE_APPROVED',
 
           distanceMeters,
 
@@ -659,4 +672,389 @@ export class ClientService {
 
     return location;
   }
+
+  private async assertCompletedCareRelationship(
+    clientId: string,
+    caretakerId: string,
+  ) {
+    const completed = await this.prisma.booking.findFirst({
+      where: {
+        clientId,
+        status: BookingStatus.COMPLETED,
+        assignments: {
+          some: {
+            caretakerId,
+          },
+        },
+      },
+      select: {
+        id: true,
+      },
+    });
+
+    if (!completed) {
+      throw new ForbiddenException({
+        code: 'FAVOURITE_REQUIRES_COMPLETED_CARE',
+        message:
+          'You can favourite a caretaker after you have completed a care session with them.',
+      });
+    }
+  }
+
+  async listFavouriteCaretakers(
+    clientId: string,
+  ) {
+    const favourites =
+      await this.prisma.clientFavouriteCaretaker.findMany({
+        where: {
+          clientId,
+        },
+        orderBy: {
+          createdAt: 'desc',
+        },
+        select: {
+          createdAt: true,
+          caretaker: {
+            select: {
+              id: true,
+              publicCode: true,
+              operationalStatus: true,
+              rating: true,
+              totalJobs: true,
+              yearsOfExperience: true,
+              professionalBio: true,
+              user: {
+                select: {
+                  firstName: true,
+                  profilePhoto: true,
+                },
+              },
+              services: {
+                where: {
+                  active: true,
+                },
+                select: {
+                  serviceType: true,
+                },
+              },
+            },
+          },
+        },
+      });
+
+    return {
+      success: true,
+      data: favourites.map(item => ({
+        caretakerId: item.caretaker.id,
+        publicCode: item.caretaker.publicCode,
+        firstName: item.caretaker.user.firstName,
+        profilePhoto: item.caretaker.user.profilePhoto,
+        rating: item.caretaker.rating,
+        totalJobs: item.caretaker.totalJobs,
+        yearsOfExperience:
+          item.caretaker.yearsOfExperience,
+        professionalBio:
+          item.caretaker.professionalBio,
+        verificationStatus:
+          item.caretaker.operationalStatus ===
+          CaretakerStatus.ACTIVE
+            ? 'CARETAKE_APPROVED'
+            : 'UNAVAILABLE',
+        serviceTypes:
+          item.caretaker.services.map(
+            service => service.serviceType,
+          ),
+        favouritedAt: item.createdAt,
+      })),
+    };
+  }
+
+  async favouriteCaretaker(
+    clientId: string,
+    caretakerId: string,
+  ) {
+    await this.assertCompletedCareRelationship(
+      clientId,
+      caretakerId,
+    );
+
+    const caretaker =
+      await this.prisma.caretakerProfile.findFirst({
+        where: {
+          id: caretakerId,
+          user: {
+            deletedAt: null,
+          },
+        },
+        select: {
+          id: true,
+        },
+      });
+
+    if (!caretaker) {
+      throw new NotFoundException({
+        code: 'CARETAKER_NOT_FOUND',
+        message:
+          'We could not find this caretaker.',
+      });
+    }
+
+    const favourite =
+      await this.prisma.clientFavouriteCaretaker.upsert({
+        where: {
+          clientId_caretakerId: {
+            clientId,
+            caretakerId,
+          },
+        },
+        create: {
+          clientId,
+          caretakerId,
+        },
+        update: {},
+      });
+
+    return {
+      success: true,
+      message: 'Caretaker added to favourites.',
+      data: {
+        caretakerId,
+        favouritedAt: favourite.createdAt,
+      },
+    };
+  }
+
+  async removeFavouriteCaretaker(
+    clientId: string,
+    caretakerId: string,
+  ) {
+    await this.prisma.clientFavouriteCaretaker.deleteMany({
+      where: {
+        clientId,
+        caretakerId,
+      },
+    });
+
+    return {
+      success: true,
+      message: 'Caretaker removed from favourites.',
+    };
+  }
+
+  async getCareAgain(
+    clientId: string,
+  ) {
+    const [bookings, favourites] =
+      await Promise.all([
+        this.prisma.booking.findMany({
+          where: {
+            clientId,
+            status: BookingStatus.COMPLETED,
+            assignments: {
+              some: {},
+            },
+          },
+          orderBy: {
+            createdAt: 'desc',
+          },
+          take: 30,
+          select: {
+            id: true,
+            serviceType: true,
+            requestedDurationMinutes: true,
+            createdAt: true,
+            careRecipient: {
+              select: {
+                id: true,
+                firstName: true,
+                lastName: true,
+              },
+            },
+            serviceLocation: {
+              select: {
+                addressText: true,
+                latitude: true,
+                longitude: true,
+              },
+            },
+            activities: {
+              where: {
+                removedAt: null,
+              },
+              orderBy: {
+                sortOrder: 'asc',
+              },
+              select: {
+                title: true,
+              },
+            },
+            session: {
+              select: {
+                completedAt: true,
+              },
+            },
+            assignments: {
+              orderBy: {
+                assignedAt: 'desc',
+              },
+              take: 1,
+              select: {
+                caretaker: {
+                  select: {
+                    id: true,
+                    publicCode: true,
+                    operationalStatus: true,
+                    rating: true,
+                    totalJobs: true,
+                    yearsOfExperience: true,
+                    user: {
+                      select: {
+                        firstName: true,
+                        profilePhoto: true,
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        }),
+        this.prisma.clientFavouriteCaretaker.findMany({
+          where: {
+            clientId,
+          },
+          select: {
+            caretakerId: true,
+          },
+        }),
+      ]);
+
+    const favouriteIds = new Set(
+      favourites.map(
+        item => item.caretakerId,
+      ),
+    );
+
+    const seenCaretakers =
+      new Set<string>();
+
+    const suggestions: Array<{
+      sourceBookingId: string;
+      serviceType: ServiceType;
+      requestedDurationHours: number;
+      completedAt: Date;
+      careRecipient: {
+        id: string;
+        firstName: string;
+        lastName: string | null;
+      } | null;
+      location: {
+        addressText: string;
+        latitude: number;
+        longitude: number;
+      } | null;
+      activities: string[];
+      caretaker: {
+        id: string;
+        publicCode: string;
+        firstName: string;
+        profilePhoto: string | null;
+        rating: number;
+        totalJobs: number;
+        yearsOfExperience: number;
+        verificationStatus:
+          | 'CARETAKE_APPROVED'
+          | 'UNAVAILABLE';
+      };
+      favourite: boolean;
+    }> = [];
+
+    for (const booking of bookings) {
+      const caretaker =
+        booking.assignments[0]
+          ?.caretaker;
+
+      if (
+        !caretaker ||
+        seenCaretakers.has(
+          caretaker.id,
+        )
+      ) {
+        continue;
+      }
+
+      seenCaretakers.add(
+        caretaker.id,
+      );
+
+      suggestions.push({
+        sourceBookingId:
+          booking.id,
+        serviceType:
+          booking.serviceType,
+        requestedDurationHours:
+          booking.requestedDurationMinutes /
+          60,
+        completedAt:
+          booking.session?.completedAt ??
+          booking.createdAt,
+        careRecipient:
+          booking.careRecipient,
+        location:
+          booking.serviceLocation,
+        activities:
+          booking.activities.map(
+            activity =>
+              activity.title,
+          ),
+        caretaker: {
+          id: caretaker.id,
+          publicCode:
+            caretaker.publicCode,
+          firstName:
+            caretaker.user.firstName,
+          profilePhoto:
+            caretaker.user
+              .profilePhoto,
+          rating:
+            caretaker.rating,
+          totalJobs:
+            caretaker.totalJobs,
+          yearsOfExperience:
+            caretaker.yearsOfExperience,
+          verificationStatus:
+            caretaker.operationalStatus ===
+            CaretakerStatus.ACTIVE
+              ? 'CARETAKE_APPROVED'
+              : 'UNAVAILABLE',
+        },
+        favourite:
+          favouriteIds.has(
+            caretaker.id,
+          ),
+      });
+    }
+
+    suggestions.sort((a, b) => {
+      if (
+        a.favourite !==
+        b.favourite
+      ) {
+        return a.favourite
+          ? -1
+          : 1;
+      }
+
+      return (
+        b.completedAt.getTime() -
+        a.completedAt.getTime()
+      );
+    });
+
+    return {
+      success: true,
+      data: suggestions.slice(0, 8),
+    };
+  }
+
 }

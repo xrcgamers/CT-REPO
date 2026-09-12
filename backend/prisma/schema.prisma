@@ -446,6 +446,7 @@ enum BookingStatus {
   MATCHING
   AWAITING_CLIENT_CONFIRMATION
   CONFIRMED
+  SCHEDULED
   IN_PROGRESS
   COMPLETED
   CANCELLED
@@ -572,6 +573,7 @@ enum SessionStatus {
   CT_ARRIVED
   IN_PROGRESS
   COMPLETION_REQUESTED
+  COMPLETION_CONFIRMED
   COMPLETED
   COMPLETED_AUTO
   CANCELLED
@@ -626,6 +628,8 @@ enum SessionEventType {
   FINISH_REQUESTED
   CLIENT_CONFIRMED_COMPLETION
   SESSION_AUTO_COMPLETED
+  PHYSICAL_PAYMENT_DECLARED
+  PHYSICAL_PAYMENT_CONFIRMED
 
   LOCATION_UPDATE
   STAFF_OVERRIDE
@@ -759,7 +763,10 @@ model User {
   devices        Device[]
   careRecipients CareRecipient[]
 
-  supportTickets SupportTicket[] @relation("SupportTicketUser")
+  favouriteCaretakers ClientFavouriteCaretaker[] @relation("ClientFavouriteCaretakers")
+
+  supportTickets         SupportTicket[]         @relation("SupportTicketUser")
+  passwordAuthorizations PasswordAuthorization[]
 
   @@index([phone])
   @@index([email])
@@ -967,14 +974,18 @@ model CaretakerProfile {
   transportModes         CaretakerTransportMode[]
   transportJourneys      TransportJourney[]
 
-  preferredBookings  Booking[]              @relation("PreferredCaretaker")
+  preferredBookings  Booking[]                  @relation("PreferredCaretaker")
   assignmentAttempts AssignmentAttempt[]
   reservations       CaretakerReservation[]
   assignments        CaretakerAssignment[]
   sessions           Session[]
+  caretakerDeclines  ContractCaretakerDecline[]
 
-  primaryContracts Contract[]        @relation("PrimaryCaretakerContracts")
+  primaryContracts Contract[] @relation("PrimaryCaretakerContracts")
+
   contractSessions ContractSession[] @relation("ContractSessionCaretaker")
+
+  proposedReliefContractSessions ContractSession[] @relation("ContractSessionProposedReliefCaretaker")
 
   physicalPaymentsReceived PhysicalPaymentRecord[] @relation("PhysicalPaymentCaretaker")
   commissionObligations    CommissionObligation[]
@@ -988,12 +999,37 @@ model CaretakerProfile {
 
   conversations Conversation[] @relation("ConversationCaretaker")
 
+  favouritedByClients ClientFavouriteCaretaker[] @relation("CaretakerFavouriteClients")
+
   @@index([publicCode])
   @@index([operationalStatus])
   @@index([availabilityStatus])
   @@index([rating])
   @@index([currentLocationAt])
   @@map("caretaker_profiles")
+}
+
+// ============================================================
+// CLIENT FAVOURITE CARETAKERS
+// Persistent relationship after real completed care.
+// ============================================================
+
+model ClientFavouriteCaretaker {
+  id String @id @default(cuid())
+
+  clientId    String
+  caretakerId String
+
+  createdAt DateTime @default(now())
+
+  client User @relation("ClientFavouriteCaretakers", fields: [clientId], references: [id], onDelete: Cascade)
+
+  caretaker CaretakerProfile @relation("CaretakerFavouriteClients", fields: [caretakerId], references: [id], onDelete: Cascade)
+
+  @@unique([clientId, caretakerId])
+  @@index([clientId, createdAt])
+  @@index([caretakerId])
+  @@map("client_favourite_caretakers")
 }
 
 // ============================================================
@@ -1278,6 +1314,64 @@ model ServiceRegion {
 // WHAT THE CLIENT REQUESTED
 // ============================================================
 
+// ============================================================
+// PENDING CLIENT REGISTRATION
+// No User row exists until the mandatory phone code is verified.
+// ============================================================
+
+model PendingClientRegistration {
+  id String @id @default(cuid())
+
+  firstName String
+  lastName  String
+  email     String
+  phone     String
+
+  passwordHash String
+  codeHash     String
+
+  expiresAt DateTime
+
+  attempts    Int @default(0)
+  maxAttempts Int @default(5)
+
+  consumedAt DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([email])
+  @@index([phone])
+  @@index([expiresAt])
+  @@index([consumedAt])
+  @@map("pending_client_registrations")
+}
+
+// ============================================================
+// SHORT-LIVED PASSWORD CHANGE / RESET AUTHORIZATION
+// ============================================================
+
+model PasswordAuthorization {
+  id String @id @default(cuid())
+
+  userId String
+
+  tokenHash String @unique
+  purpose   String
+
+  expiresAt  DateTime
+  consumedAt DateTime?
+
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([purpose])
+  @@index([expiresAt])
+  @@map("password_authorizations")
+}
+
 model Booking {
   id String @id @default(cuid())
 
@@ -1312,6 +1406,9 @@ model Booking {
   // Client-facing quote awaiting explicit confirmation.
   quoteExpiresAt   DateTime?
   quoteConfirmedAt DateTime?
+
+  matchingCycleStartedAt DateTime?
+  matchingCycleNumber    Int       @default(0)
 
   contractId        String?
   contractSessionId String? @unique
@@ -1363,7 +1460,30 @@ model Booking {
   @@index([requestedStartAt])
   @@index([preferredCaretakerId])
   @@index([contractId])
+  @@index([matchingCycleStartedAt])
   @@map("bookings")
+}
+
+// ============================================================
+// ADMIN-MANAGED SUGGESTED ACTIVITIES
+// ============================================================
+
+model ServiceActivityTemplate {
+  id String @id @default(cuid())
+
+  serviceType ServiceType
+  title       String
+  description String?
+
+  active    Boolean @default(true)
+  sortOrder Int     @default(0)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([serviceType, title])
+  @@index([serviceType, active, sortOrder])
+  @@map("service_activity_templates")
 }
 
 // ============================================================
@@ -1566,9 +1686,11 @@ model Session {
   enRouteAt DateTime?
   arrivedAt DateTime?
 
-  startedAt         DateTime?
-  finishRequestedAt DateTime?
-  completedAt       DateTime?
+  startedAt             DateTime?
+  finishRequestedAt     DateTime?
+  completionConfirmedAt DateTime?
+  paymentConfirmedAt    DateTime?
+  completedAt           DateTime?
 
   startMethod      SessionStartMethod?
   completionMethod SessionCompletionMethod?
@@ -1647,7 +1769,8 @@ model SessionPin {
 
   sessionId String @unique
 
-  pinHash String
+  pinHash      String
+  encryptedPin String?
 
   expiresAt DateTime
 
@@ -1871,6 +1994,7 @@ enum ContractFrequency {
 
 enum ContractStatus {
   DRAFT
+  PENDING_STAFF_APPROVAL
   PENDING_CT_CONFIRMATION
   PENDING_CLIENT_ACCEPTANCE
   ACTIVE
@@ -2170,6 +2294,8 @@ model PricingPolicy {
   // Versioned transport pricing configuration.
   transportPricingRules Json?
 
+  contractPricingRules Json?
+
   threeDayWeeklyRate Int @default(110000)
   fiveDayWeeklyRate  Int @default(150000)
 
@@ -2182,6 +2308,8 @@ model PricingPolicy {
   contractOvertimeHourlyRate Int?
 
   commissionPercent Decimal? @db.Decimal(5, 2)
+
+  financeSettlementRules Json?
 
   effectiveFrom  DateTime?
   effectiveUntil DateTime?
@@ -2291,6 +2419,14 @@ model Contract {
 
   serviceLocationId String
 
+  recipientName          String
+  activityNames          Json
+  sameCaretakerPreferred Boolean @default(true)
+
+  approvedById  String?
+  approvedAt    DateTime?
+  approvalNotes String?
+
   specialInstructions String?
 
   status ContractStatus @default(DRAFT)
@@ -2326,12 +2462,13 @@ model Contract {
 
   pricingSnapshot PricingSnapshot? @relation(fields: [pricingSnapshotId], references: [id])
 
-  bookings       Booking[]
-  scheduleDays   ContractScheduleDay[]
-  sessions       ContractSession[]
-  amendments     ContractAmendment[]
-  billingPeriods ContractBillingPeriod[]
-  compensations  ContractCompensation[]
+  caretakerDeclines ContractCaretakerDecline[]
+  bookings          Booking[]
+  scheduleDays      ContractScheduleDay[]
+  sessions          ContractSession[]
+  amendments        ContractAmendment[]
+  billingPeriods    ContractBillingPeriod[]
+  compensations     ContractCompensation[]
 
   @@index([clientId])
   @@index([primaryCaretakerId])
@@ -2385,7 +2522,8 @@ model ContractSession {
   scheduledStartAt DateTime
   scheduledEndAt   DateTime
 
-  assignedCaretakerId String?
+  assignedCaretakerId       String?
+  proposedReliefCaretakerId String?
 
   isReliefCaretaker Boolean @default(false)
 
@@ -2400,8 +2538,9 @@ model ContractSession {
   requestedStartAt      DateTime?
   timeChangeAcceptedAt  DateTime?
 
-  reliefRequestedAt DateTime?
-  reliefApprovedAt  DateTime?
+  reliefRequestedAt   DateTime?
+  reliefRequestReason String?
+  reliefApprovedAt    DateTime?
 
   failureReason ContractFailureReason?
 
@@ -2416,6 +2555,8 @@ model ContractSession {
 
   assignedCaretaker CaretakerProfile? @relation("ContractSessionCaretaker", fields: [assignedCaretakerId], references: [id])
 
+  proposedReliefCaretaker CaretakerProfile? @relation("ContractSessionProposedReliefCaretaker", fields: [proposedReliefCaretakerId], references: [id])
+
   booking Booking?
 
   compensations ContractCompensation[]
@@ -2424,6 +2565,7 @@ model ContractSession {
   @@index([contractId, serviceDate])
   @@index([scheduleDayId])
   @@index([assignedCaretakerId])
+  @@index([proposedReliefCaretakerId])
   @@index([status])
   @@map("contract_sessions")
 }
@@ -2552,6 +2694,21 @@ model ContractCompensation {
   @@index([contractSessionId])
   @@index([status])
   @@map("contract_compensations")
+}
+
+model ContractCaretakerDecline {
+  id          String   @id @default(cuid())
+  contractId  String
+  caretakerId String
+  reason      String
+  declinedAt  DateTime @default(now())
+
+  contract  Contract         @relation(fields: [contractId], references: [id], onDelete: Cascade)
+  caretaker CaretakerProfile @relation(fields: [caretakerId], references: [id], onDelete: Cascade)
+
+  @@unique([contractId, caretakerId])
+  @@index([contractId])
+  @@index([caretakerId])
 }
 
 // ============================================================

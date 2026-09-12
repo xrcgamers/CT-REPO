@@ -6,27 +6,76 @@ import {
 } from '@nestjs/common';
 
 import {
+  AssignmentStatus,
+  AssignmentAttemptStatus,
   BookingActivitySource,
   BookingMode,
   BookingStatus,
-  MatchingPreference,
+  ContractSessionStatus,
+  ContractFailureReason,
+  SessionStatus,
+  ReservationStatus,
   ServiceType,
-  TransportPreference,
 } from '@prisma/client';
 
 import { randomBytes } from 'crypto';
 
 import { PrismaService } from '../../database/prisma.service';
 import { MatchingService } from '../matching/matching.service';
-
+import { ActivityPolicyService } from '../activities/activity-policy.service';
+import { PricingService } from '../pricing/pricing.service';
 import { CreateBookingDto } from './dto/create-booking.dto';
+import { ScheduleInsteadDto } from './dto/schedule-instead.dto';
+import { UpdateScheduledBookingDto } from './dto/update-scheduled-booking.dto';
 
 @Injectable()
 export class BookingService {
   constructor(
-    private readonly prisma: PrismaService,
-    private readonly matchingService: MatchingService,
-  ) {}
+  private readonly prisma: PrismaService,
+  private readonly matchingService: MatchingService,
+  private readonly activityPolicyService: ActivityPolicyService,
+  private readonly pricingService: PricingService,
+) {}
+
+  private async validatePreferredCaretaker(
+    preferredCaretakerId: string | undefined,
+    serviceType: ServiceType,
+  ) {
+    if (!preferredCaretakerId) {
+      return null;
+    }
+
+    const caretaker =
+      await this.prisma.caretakerProfile.findFirst({
+        where: {
+          id: preferredCaretakerId,
+          operationalStatus: 'ACTIVE' as any,
+          user: {
+            status: 'ACTIVE' as any,
+            deletedAt: null,
+          },
+          services: {
+            some: {
+              serviceType,
+              active: true,
+            },
+          },
+        },
+        select: {
+          id: true,
+        },
+      });
+
+    if (!caretaker) {
+      throw new BadRequestException({
+        code: 'PREFERRED_CARETAKER_NOT_AVAILABLE',
+        message:
+          'That caretaker is not currently available for this type of care. Choose another caretaker or let CareTake match you automatically.',
+      });
+    }
+
+    return caretaker.id;
+  }
 
   async createBooking(
     userId: string,
@@ -43,13 +92,13 @@ export class BookingService {
 
     if (!serviceLocation) {
       throw new NotFoundException(
-        'Service location not found',
+        { code: 'LOCATION_NOT_FOUND', message: 'We could not find this care location. Please confirm the location again.' },
       );
     }
 
     if (serviceLocation.ownerId !== userId) {
       throw new ForbiddenException(
-        'You cannot use this service location',
+        { code: 'LOCATION_NOT_AVAILABLE', message: 'This care location is not available for your account. Please choose another location.' },
       );
     }
 
@@ -58,7 +107,7 @@ export class BookingService {
     ) {
       if (!dto.careRecipientId) {
         throw new BadRequestException(
-          'A care recipient is required for this service',
+          { code: 'CARE_RECIPIENT_REQUIRED', message: 'Please enter the name of the person receiving care.' },
         );
       }
 
@@ -74,7 +123,7 @@ export class BookingService {
 
       if (!recipient) {
         throw new BadRequestException(
-          'Invalid or inactive care recipient',
+          { code: 'CARE_RECIPIENT_NOT_AVAILABLE', message: 'This care recipient is no longer available. Please enter the recipient again.' },
         );
       }
     }
@@ -95,7 +144,7 @@ export class BookingService {
 
       if (!recipient) {
         throw new BadRequestException(
-          'Invalid care recipient',
+          { code: 'CARE_RECIPIENT_NOT_AVAILABLE', message: 'This care recipient is no longer available. Please enter the recipient again.' },
         );
       }
     }
@@ -109,19 +158,6 @@ export class BookingService {
     const requestedDurationMinutes =
       dto.requestedDurationHours * 60;
 
-    let matchingPreference: MatchingPreference =
-      MatchingPreference.AUTOMATIC;
-
-    if (dto.preferredCaretakerId) {
-      await this.assertPreferredCaretakerEligible(
-        dto.preferredCaretakerId,
-        dto.serviceType,
-      );
-
-      matchingPreference =
-        MatchingPreference.SPECIFIC_CT;
-    }
-
     const publicCode =
       await this.generateBookingPublicCode();
 
@@ -133,17 +169,29 @@ export class BookingService {
       ),
     ];
 
+    
     /*
-     * IMPORTANT:
-     * Do not create a PricingSnapshot here.
+     * MVP1 Step 5 — protected base quote.
      *
-     * The client-facing immutable quote must include both the care
-     * amount and the transport amount. Transport is known only after
-     * matching has selected a viable caretaker journey.
-     *
-     * MatchingService therefore creates and attaches the complete
-     * PricingSnapshot when it prepares the client confirmation quote.
+     * The Client reviews the care price before matching begins.
+     * Caretaker distance is not known yet, so the initial protected
+     * snapshot has a zero Client transport charge. Matching replaces
+     * it with the authoritative DISTANCE_ALLOWANCE_V1 snapshot once
+     * an eligible caretaker and distance are known. Any increase to
+     * the Client total requires explicit Client approval before the
+     * caretaker is alerted.
      */
+    const careQuote =
+      await this.pricingService.getHourlyBookingQuote(
+        requestedDurationMinutes,
+      );
+
+    const validatedPreferredCaretakerId =
+      await this.validatePreferredCaretaker(
+        dto.preferredCaretakerId,
+        dto.serviceType,
+      );
+
     const booking =
       await this.prisma.$transaction(
         async (tx) => {
@@ -160,14 +208,12 @@ export class BookingService {
                 bookingMode:
                   dto.bookingMode,
 
-                matchingPreference,
-
-                transportPreference:
-                  dto.transportPreference ??
-                  TransportPreference.BEST_AVAILABLE,
-
+                // Client preference only affects ranking order.
+                // It never bypasses matching eligibility or atomic assignment.
+                matchingPreference: 'AUTOMATIC' as any,
+                transportPreference: 'BEST_AVAILABLE' as any,
                 preferredCaretakerId:
-                  dto.preferredCaretakerId,
+                  validatedPreferredCaretakerId,
 
                 careRecipientId:
                   dto.careRecipientId,
@@ -186,6 +232,25 @@ export class BookingService {
                   BookingStatus.SUBMITTED,
               },
             });
+
+          const pricingSnapshot =
+            await this.pricingService.createSnapshotFromQuote(
+              tx,
+              careQuote,
+              0,
+            );
+
+          await tx.booking.update({
+            where: {
+              id: created.id,
+            },
+            data: {
+              pricingSnapshotId: pricingSnapshot.id,
+              status: BookingStatus.AWAITING_CLIENT_CONFIRMATION,
+              quoteExpiresAt: null,
+              quoteConfirmedAt: null,
+            },
+          });
 
           if (activityNames.length > 0) {
             await tx.bookingActivity.createMany({
@@ -221,6 +286,7 @@ export class BookingService {
               },
 
               serviceLocation: true,
+              pricingSnapshot: true,
 
               careRecipient: true,
 
@@ -237,89 +303,211 @@ export class BookingService {
 
     if (!booking) {
       throw new NotFoundException(
-        'Booking could not be created',
+        { code: 'BOOKING_CREATE_FAILED', message: 'We could not create this booking. Please review the details and try again.' },
       );
     }
 
-    /*
-     * Matching runs after the booking transaction commits.
-     * It may place the booking in AWAITING_CLIENT_CONFIRMATION and
-     * attach the care + transport PricingSnapshot.
-     */
-    const matchingResult =
-      await this.matchingService.startMatching(
-        booking.id,
-      );
-
-    /*
-     * Reload after matching so the create-booking response contains
-     * the authoritative current status, quote timestamps and pricing
-     * snapshot rather than the pre-matching SUBMITTED copy.
-     */
-    const refreshed =
-      await this.prisma.booking.findFirst({
-        where: {
-          id: booking.id,
-          clientId: userId,
-        },
-
-        include: {
-          careRecipient: true,
-          serviceLocation: true,
-          pricingSnapshot: true,
-
-          activities: {
-            where: {
-              removedAt: null,
-            },
-
-            orderBy: {
-              sortOrder: 'asc',
-            },
-          },
-
-          preferredCaretaker: {
-            select: {
-              id: true,
-              publicCode: true,
-            },
-          },
-
-          assignments: {
-            orderBy: {
-              createdAt: 'desc',
-            },
-
-            take: 1,
-          },
-
-          session: {
-            select: {
-              id: true,
-              publicCode: true,
-              status: true,
-              scheduledStartAt: true,
-              startedAt: true,
-              completedAt: true,
-            },
-          },
-        },
+    if (!booking.pricingSnapshot) {
+      throw new BadRequestException({
+        code: 'QUOTE_NOT_AVAILABLE',
+        message:
+          'We could not prepare a price for this booking. Please try again.',
       });
+    }
 
     return {
       success: true,
-
       message:
-        matchingResult?.quoted
-          ? 'Caretaker matched. Review and confirm the estimated total before the caretaker is alerted.'
-          : 'Booking submitted and matching started successfully',
-
+        'Your price is ready. Review the estimated total before confirming your booking.',
       data: {
-        booking:
-          refreshed ?? booking,
-        matching:
-          matchingResult,
+        booking,
+        quote: {
+          pricingSnapshotId: booking.pricingSnapshot.id,
+          currency: booking.pricingSnapshot.currency,
+          careAmount: careQuote.finalAmount,
+          clientTransportAmount: 0,
+          estimatedTotalAmount: booking.pricingSnapshot.finalAmount,
+          transportPending: true,
+        },
       },
+    };
+  }
+
+  async requoteBooking(
+    userId: string,
+    bookingId: string,
+    dto: CreateBookingDto,
+  ) {
+    const existing = await this.prisma.booking.findFirst({
+      where: { id: bookingId, clientId: userId },
+      include: {
+        assignments: {
+          where: { status: AssignmentStatus.ACTIVE },
+          take: 1,
+          select: { id: true },
+        },
+      },
+    });
+
+    if (!existing) {
+      throw new NotFoundException({
+        code: 'BOOKING_NOT_FOUND',
+        message: 'We could not find this booking.',
+      });
+    }
+
+    if (
+      existing.quoteConfirmedAt ||
+      existing.assignments.length > 0 ||
+      ![
+        BookingStatus.SUBMITTED,
+        BookingStatus.MATCHING,
+        BookingStatus.AWAITING_CLIENT_CONFIRMATION,
+      ].some(status => status === existing.status)
+    ) {
+      throw new BadRequestException({
+        code: 'QUOTE_EDIT_LOCKED',
+        message: 'This booking can no longer be edited because its price has already been confirmed or a caretaker has been matched.',
+      });
+    }
+
+    const serviceLocation = await this.prisma.serviceLocation.findUnique({
+      where: { id: dto.serviceLocationId },
+    });
+    if (!serviceLocation || serviceLocation.ownerId !== userId) {
+      throw new BadRequestException({
+        code: 'LOCATION_NOT_AVAILABLE',
+        message: 'This care location is not available for your account. Please confirm the location again.',
+      });
+    }
+    if (dto.careRecipientId) {
+      const recipient = await this.prisma.careRecipient.findFirst({
+        where: {
+          id: dto.careRecipientId,
+          clientId: userId,
+          isActive: true,
+          deletedAt: null,
+        },
+      });
+      if (!recipient) {
+        throw new BadRequestException({
+          code: 'CARE_RECIPIENT_NOT_AVAILABLE',
+          message: 'This care recipient is no longer available. Please enter the recipient again.',
+        });
+      }
+    } else if (dto.serviceType !== ServiceType.HOME_CARE) {
+      throw new BadRequestException({
+        code: 'CARE_RECIPIENT_REQUIRED',
+        message: 'Please enter the name of the person receiving care.',
+      });
+    }
+
+    const validatedPreferredCaretakerId =
+      await this.validatePreferredCaretaker(
+        dto.preferredCaretakerId,
+        dto.serviceType,
+      );
+
+    const requestedStartAt = this.resolveRequestedStartTime(
+      dto.bookingMode,
+      dto.requestedStartAt,
+    );
+    const requestedDurationMinutes = dto.requestedDurationHours * 60;
+    const validatedActivities =
+      await this.activityPolicyService.validateBookingActivities(
+        dto.serviceType,
+        [...new Set(
+          (dto.activityNames ?? [])
+            .map((name) => name.trim())
+            .filter(Boolean),
+        )],
+      );
+
+    const now = new Date();
+    await this.prisma.$transaction(async (tx) => {
+      await tx.assignmentAttempt.updateMany({
+        where: {
+          bookingId,
+          status: AssignmentAttemptStatus.OFFERED,
+        },
+        data: {
+          status: AssignmentAttemptStatus.CANCELLED,
+          respondedAt: now,
+        },
+      });
+      await tx.caretakerReservation.updateMany({
+        where: {
+          bookingId,
+          status: ReservationStatus.ACTIVE,
+        },
+        data: {
+          status: ReservationStatus.RELEASED,
+          releasedAt: now,
+        },
+      });
+      await tx.bookingActivity.updateMany({
+        where: { bookingId, removedAt: null },
+        data: { removedAt: now },
+      });
+
+      if (validatedActivities.length > 0) {
+        await tx.bookingActivity.createMany({
+          data: validatedActivities.map((activity, index) => ({
+            bookingId,
+            title: String(activity.title),
+            source: activity.source,
+            sortOrder: index,
+            createdById: userId,
+          })),
+        });
+      }
+
+      await tx.booking.update({
+        where: { id: bookingId },
+        data: {
+          serviceType: dto.serviceType,
+          bookingMode: dto.bookingMode,
+          careRecipientId: dto.careRecipientId,
+          requestedStartAt,
+          requestedDurationMinutes,
+          serviceLocationId: dto.serviceLocationId,
+          preferredCaretakerId:
+            validatedPreferredCaretakerId,
+          specialInstructions: dto.notes?.trim() || null,
+          status: BookingStatus.SUBMITTED,
+          pricingSnapshotId: null,
+          quoteExpiresAt: null,
+          quoteConfirmedAt: null,
+          matchingCycleStartedAt: null,
+        },
+      });
+    });
+
+    const matching = await this.matchingService.startMatching(bookingId);
+    const booking = await this.prisma.booking.findFirst({
+      where: { id: bookingId, clientId: userId },
+      include: {
+        careRecipient: true,
+        serviceLocation: true,
+        pricingSnapshot: true,
+        activities: {
+          where: { removedAt: null },
+          orderBy: { sortOrder: 'asc' },
+        },
+      },
+    });
+
+    if (!booking?.pricingSnapshot) {
+      throw new BadRequestException({
+        code: 'QUOTE_NOT_AVAILABLE',
+        message: 'We could not prepare an updated price for this booking. Please retry the search.',
+      });
+    }
+
+    return {
+      success: true,
+      message: 'Your booking details were updated. Review the new price before confirming.',
+      data: { booking, matching },
     };
   }
 
@@ -438,9 +626,139 @@ export class BookingService {
       );
     }
 
+    const safeAssignments = await Promise.all(
+      booking.assignments.map(async (assignment) => {
+        const caretaker = await this.prisma.caretakerProfile.findUnique({
+          where: { id: assignment.caretakerId },
+          select: {
+            id: true,
+            publicCode: true,
+            operationalStatus: true,
+            rating: true,
+            user: {
+              select: {
+                firstName: true,
+                lastName: true,
+                profilePhoto: true,
+              },
+            },
+          },
+        });
+
+        return {
+          id: assignment.id,
+          status: assignment.status,
+          assignedAt: assignment.assignedAt,
+          caretaker: caretaker
+            ? {
+                id: caretaker.id,
+                publicCode: caretaker.publicCode,
+                verified: caretaker.operationalStatus === 'ACTIVE',
+                averageRating: caretaker.rating,
+                firstName: caretaker.user.firstName,
+                lastInitial: caretaker.user.lastName
+                  ? `${caretaker.user.lastName.slice(0, 1).toUpperCase()}.`
+                  : null,
+                profilePhoto: caretaker.user.profilePhoto,
+              }
+            : null,
+        };
+      }),
+    );
+
+    const {
+      assignmentAttempts: _hiddenAttempts,
+      preferredCaretaker: _hiddenPreferredCaretaker,
+      assignments: _rawAssignments,
+      ...safeBooking
+    } = booking;
+
     return {
       success: true,
-      data: booking,
+      data: {
+        ...safeBooking,
+        assignments: safeAssignments,
+      },
+    };
+  }
+
+  async getCaretakerCallAction(
+    userId: string,
+    bookingId: string,
+  ) {
+    const booking = await this.prisma.booking.findFirst({
+      where: {
+        id: bookingId,
+        clientId: userId,
+      },
+      select: {
+        id: true,
+        status: true,
+        assignments: {
+          where: {
+            status: AssignmentStatus.ACTIVE,
+          },
+          take: 1,
+          select: {
+            caretaker: {
+              select: {
+                user: {
+                  select: {
+                    phone: true,
+                  },
+                },
+              },
+            },
+          },
+        },
+        session: {
+          select: {
+            status: true,
+          },
+        },
+      },
+    });
+
+    if (!booking) {
+      throw new NotFoundException({
+        code: 'BOOKING_NOT_FOUND',
+        message: 'We could not find this booking.',
+      });
+    }
+
+    const allowedSessionStatuses = new Set<SessionStatus>([
+      SessionStatus.UPCOMING,
+      SessionStatus.CT_EN_ROUTE,
+      SessionStatus.CT_ARRIVED,
+      SessionStatus.IN_PROGRESS,
+      SessionStatus.COMPLETION_REQUESTED,
+      SessionStatus.COMPLETION_CONFIRMED,
+    ]);
+
+    if (
+      !booking.session ||
+      !allowedSessionStatuses.has(booking.session.status)
+    ) {
+      throw new ForbiddenException({
+        code: 'CARETAKER_CALL_NOT_AVAILABLE',
+        message: 'Calling is available only while this care session is active.',
+      });
+    }
+
+    const phone = booking.assignments[0]?.caretaker?.user?.phone?.trim();
+
+    if (!phone) {
+      throw new BadRequestException({
+        code: 'CARETAKER_PHONE_NOT_AVAILABLE',
+        message: 'The caretaker’s phone number is not available right now. Please try again shortly.',
+      });
+    }
+
+    return {
+      success: true,
+      data: {
+        dialUri: `tel:${phone}`,
+      },
     };
   }
 
@@ -542,41 +860,6 @@ export class BookingService {
     return requested;
   }
 
-  private async assertPreferredCaretakerEligible(
-    caretakerId: string,
-    serviceType: ServiceType,
-  ) {
-    const caretaker =
-      await this.prisma.caretakerProfile.findUnique({
-        where: {
-          id: caretakerId,
-        },
-
-        include: {
-          services: {
-            where: {
-              serviceType,
-              active: true,
-            },
-          },
-        },
-      });
-
-    if (!caretaker) {
-      throw new BadRequestException(
-        'Selected caretaker does not exist',
-      );
-    }
-
-    if (
-      caretaker.services.length === 0
-    ) {
-      throw new BadRequestException(
-        'Selected caretaker is not approved for this service',
-      );
-    }
-  }
-
   private async generateBookingPublicCode() {
     for (
       let attempt = 0;
@@ -611,4 +894,290 @@ export class BookingService {
       'Unable to generate booking public code',
     );
   }
+  async cancelBooking(
+    userId: string,
+    bookingId: string,
+    reason: string,
+  ) {
+    const cleanReason = reason?.trim();
+    if (!cleanReason || cleanReason.length < 3) {
+      throw new BadRequestException({
+        code: 'CANCELLATION_REASON_REQUIRED',
+        message: 'Please enter a cancellation reason of at least 3 characters.',
+      });
+    }
+
+    const booking = await this.prisma.booking.findUnique({
+      where: { id: bookingId },
+      include: {
+        assignments: {
+          where: { status: AssignmentStatus.ACTIVE },
+          take: 1,
+          select: { id: true },
+        },
+      },
+    });
+
+    if (!booking) {
+      throw new NotFoundException({
+        code: 'BOOKING_NOT_FOUND',
+        message: 'We could not find this booking.',
+      });
+    }
+    if (booking.clientId !== userId) {
+      throw new ForbiddenException({
+        code: 'BOOKING_NOT_AVAILABLE',
+        message: 'This booking is not available for your account.',
+      });
+    }
+    if (booking.status === BookingStatus.CANCELLED) {
+      return {
+        success: true,
+        message: 'This booking has already been cancelled.',
+        data: { bookingId, status: BookingStatus.CANCELLED },
+      };
+    }
+
+    // MVP1 Client cancellation is allowed only before a Caretaker is matched.
+    // An ACTIVE assignment is authoritative even if a stale client still shows MATCHING.
+    if (
+      booking.assignments.length > 0 ||
+      [
+        BookingStatus.CONFIRMED,
+        BookingStatus.IN_PROGRESS,
+        BookingStatus.COMPLETED,
+      ].some(status => status === booking.status)
+    ) {
+      throw new BadRequestException({
+        code: 'CLIENT_CANCELLATION_LOCKED',
+        message: 'This booking can no longer be cancelled because a caretaker has already been matched. Please contact Caretake support if you need help.',
+      });
+    }
+
+    const now = new Date();
+    await this.prisma.$transaction(async (tx) => {
+      await tx.assignmentAttempt.updateMany({
+        where: {
+          bookingId,
+          status: AssignmentAttemptStatus.OFFERED,
+        },
+        data: {
+          status: AssignmentAttemptStatus.CANCELLED,
+          respondedAt: now,
+        },
+      });
+      await tx.caretakerReservation.updateMany({
+        where: {
+          bookingId,
+          status: ReservationStatus.ACTIVE,
+        },
+        data: {
+          status: ReservationStatus.RELEASED,
+          releasedAt: now,
+        },
+      });
+      await tx.booking.update({
+        where: { id: bookingId },
+        data: {
+          status: BookingStatus.CANCELLED,
+          cancelledAt: now,
+          cancelledById: userId,
+          cancellationReason: cleanReason,
+        },
+      });
+      if (booking.contractSessionId) {
+        await tx.contractSession.update({
+          where: { id: booking.contractSessionId },
+          data: {
+            status: ContractSessionStatus.CANCELLED_BY_CLIENT,
+            clientCancelledAt: now,
+            clientCancellationReason: cleanReason,
+            failureReason: ContractFailureReason.CLIENT_CANCELLED,
+          },
+        });
+      }
+    });
+
+    return {
+      success: true,
+      message: 'Your booking has been cancelled.',
+      data: { bookingId, status: BookingStatus.CANCELLED },
+    };
+  }
+
+  async scheduleInstead(
+    userId: string,
+    bookingId: string,
+    dto: ScheduleInsteadDto,
+  ) {
+    const source = await this.prisma.booking.findFirst({
+      where: { id: bookingId, clientId: userId },
+      include: {
+        activities: {
+          where: { removedAt: null },
+          orderBy: { sortOrder: 'asc' },
+        },
+      },
+    });
+
+    if (!source) {
+      throw new NotFoundException({
+        code: 'BOOKING_NOT_FOUND',
+        message: 'We could not find this booking.',
+      });
+    }
+
+    if (![BookingStatus.SUBMITTED, BookingStatus.MATCHING, BookingStatus.AWAITING_CLIENT_CONFIRMATION].some(status => status === source.status)) {
+      throw new BadRequestException({
+        code: 'SCHEDULE_INSTEAD_NOT_AVAILABLE',
+        message: 'Schedule Instead is only available before a caretaker is matched.',
+      });
+    }
+
+    const requestedStartAt = this.resolveRequestedStartTime(
+      BookingMode.SCHEDULED,
+      dto.requestedStartAt,
+    );
+    const publicCode = await this.generateBookingPublicCode();
+    const now = new Date();
+    const hoursUntilStart =
+      (requestedStartAt.getTime() - Date.now()) / (60 * 60 * 1000);
+    const shouldDefer = hoursUntilStart > 48;
+
+    const replacement = await this.prisma.$transaction(async (tx) => {
+      await tx.assignmentAttempt.updateMany({
+        where: { bookingId, status: AssignmentAttemptStatus.OFFERED },
+        data: { status: AssignmentAttemptStatus.CANCELLED, respondedAt: now },
+      });
+      await tx.caretakerReservation.updateMany({
+        where: { bookingId, status: ReservationStatus.ACTIVE },
+        data: { status: ReservationStatus.RELEASED, releasedAt: now },
+      });
+      await tx.booking.update({
+        where: { id: bookingId },
+        data: {
+          status: BookingStatus.CANCELLED,
+          cancelledAt: now,
+          cancelledById: userId,
+          cancellationReason: 'Client chose Schedule Instead',
+          quoteExpiresAt: null,
+          quoteConfirmedAt: null,
+        },
+      });
+
+      const created = await tx.booking.create({
+        data: {
+          publicCode,
+          clientId: userId,
+          serviceType: source.serviceType,
+          bookingMode: BookingMode.SCHEDULED,
+          matchingPreference: 'AUTOMATIC' as any,
+          transportPreference: 'BEST_AVAILABLE' as any,
+          preferredCaretakerId: null,
+          careRecipientId: source.careRecipientId,
+          requestedStartAt,
+          requestedDurationMinutes: source.requestedDurationMinutes,
+          serviceLocationId: source.serviceLocationId,
+          specialInstructions: source.specialInstructions,
+          status: shouldDefer
+            ? BookingStatus.SCHEDULED
+            : BookingStatus.SUBMITTED,
+        },
+      });
+
+      if (source.activities.length) {
+        await tx.bookingActivity.createMany({
+          data: source.activities.map((activity, index) => ({
+            bookingId: created.id,
+            title: activity.title,
+            description: activity.description,
+            source: activity.source,
+            sortOrder: index,
+            createdById: userId,
+          })),
+        });
+      }
+      return created;
+    });
+
+    const matching = shouldDefer
+      ? await this.matchingService.scheduleDeferredMatching(
+          replacement.id,
+          requestedStartAt,
+        )
+      : await this.matchingService.startMatching(replacement.id);
+
+    return {
+      success: true,
+      message: shouldDefer
+        ? 'Your booking has been scheduled. We will begin finding a caretaker 48 hours before the session.'
+        : 'Your booking has been rescheduled and the caretaker search has started.',
+      data: {
+        previousBookingId: bookingId,
+        bookingId: replacement.id,
+        matching,
+      },
+    };
+  }
+
+  async updateScheduledBooking(
+    userId: string,
+    bookingId: string,
+    dto: UpdateScheduledBookingDto,
+  ) {
+    const booking = await this.prisma.booking.findFirst({
+      where: { id: bookingId, clientId: userId },
+      select: {
+        id: true,
+        bookingMode: true,
+        status: true,
+        matchingCycleStartedAt: true,
+        requestedStartAt: true,
+      },
+    });
+
+    if (!booking) {
+      throw new NotFoundException({
+        code: 'BOOKING_NOT_FOUND',
+        message: 'We could not find this booking.',
+      });
+    }
+
+    if (
+      booking.bookingMode !== BookingMode.SCHEDULED ||
+      booking.status !== BookingStatus.SCHEDULED ||
+      booking.matchingCycleStartedAt
+    ) {
+      throw new BadRequestException({
+        code: 'SCHEDULE_EDIT_LOCKED',
+        message: 'This booking can no longer be edited because caretaker matching has started.',
+      });
+    }
+
+    const requestedStartAt = this.resolveRequestedStartTime(
+      BookingMode.SCHEDULED,
+      dto.requestedStartAt,
+    );
+
+    const updated = await this.prisma.booking.update({
+      where: { id: bookingId },
+      data: {
+        requestedStartAt,
+        quoteExpiresAt: null,
+        quoteConfirmedAt: null,
+      },
+    });
+
+    await this.matchingService.scheduleDeferredMatching(
+      bookingId,
+      requestedStartAt,
+    );
+
+    return {
+      success: true,
+      message: 'Your scheduled booking time has been updated.',
+      data: { booking: updated },
+    };
+  }
+
 }

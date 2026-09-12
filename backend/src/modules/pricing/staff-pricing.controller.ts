@@ -49,7 +49,7 @@ interface StaffRequest {
   RolesGuard,
   StaffPermissionsGuard,
 )
-@Roles(Role.ADMIN)
+@Roles(Role.ADMIN, Role.SUPER_ADMIN)
 @StaffPermissions(
   StaffPermission.PRICING_MANAGE,
 )

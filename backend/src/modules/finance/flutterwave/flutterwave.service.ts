@@ -87,12 +87,22 @@ export class FlutterwaveService {
       );
     }
 
-    if (
-      !caretaker.user.email
-    ) {
-      throw new BadRequestException(
-        'A verified email address is required before initiating Flutterwave checkout',
-      );
+    const paymentEmail =
+      dto.paymentEmail?.trim() ||
+      caretaker.user.email?.trim();
+
+    if (!paymentEmail) {
+      throw new BadRequestException({
+        code: 'PAYMENT_EMAIL_REQUIRED',
+        message: 'Enter an email address for the Mobile Money payment receipt.',
+      });
+    }
+
+    if (!caretaker.user.phone) {
+      throw new BadRequestException({
+        code: 'PAYMENT_PHONE_REQUIRED',
+        message: 'Add and verify your phone number before paying Caretake fees.',
+      });
     }
 
     const obligationWhere: any = {
@@ -289,7 +299,7 @@ export class FlutterwaveService {
           currency,
           customer: {
             email:
-              caretaker.user.email,
+              paymentEmail,
             name:
               `${caretaker.user.firstName} ${caretaker.user.lastName}`.trim(),
             phoneNumber:

@@ -14,6 +14,7 @@ import {
 } from '@prisma/client';
 
 import { PrismaService } from '../../database/prisma.service';
+import { SessionService } from '../session/session.service';
 import { StaffSearchDto } from './dto/staff-search.dto';
 import { SuspendCaretakerDto } from './dto/suspend-caretaker.dto';
 import { UpdateComplaintDto } from './dto/update-complaint.dto';
@@ -28,6 +29,7 @@ type RequestMetadata = {
 export class StaffOperationsService {
   constructor(
     private readonly prisma: PrismaService,
+    private readonly sessionService: SessionService,
   ) {}
 
   async dashboard() {
@@ -413,6 +415,7 @@ export class StaffOperationsService {
             'CT_ARRIVED',
             'IN_PROGRESS',
             'COMPLETION_REQUESTED',
+            'COMPLETION_CONFIRMED',
           ],
         },
       },
@@ -444,10 +447,60 @@ export class StaffOperationsService {
           },
         },
         activities: true,
+        complaints: {
+          where: {
+            status: {
+              in: ['OPEN', 'UNDER_REVIEW', 'AWAITING_CLIENT', 'AWAITING_CARETAKER'],
+            },
+          },
+          select: { id: true, status: true, subject: true },
+        },
       },
     });
 
     return { success: true, data: sessions };
+  }
+
+  async liveOperationDetail(sessionId: string) {
+    const session = await this.prisma.session.findUnique({
+      where: { id: sessionId },
+      include: {
+        booking: { select: { id: true, publicCode: true } },
+        complaints: {
+          orderBy: { createdAt: 'desc' },
+          select: {
+            id: true,
+            status: true,
+            subject: true,
+            description: true,
+            resolution: true,
+            createdAt: true,
+            resolvedAt: true,
+          },
+        },
+        incidents: {
+          orderBy: { createdAt: 'desc' },
+          select: {
+            id: true,
+            status: true,
+            type: true,
+            severity: true,
+            description: true,
+            resolution: true,
+            createdAt: true,
+          },
+        },
+      },
+    });
+
+    if (!session) {
+      throw new NotFoundException({
+        code: 'SESSION_NOT_FOUND',
+        message: 'We could not find this live session.',
+      });
+    }
+
+    return { success: true, data: session };
   }
 
   async matchingQueue() {
@@ -712,11 +765,24 @@ export class StaffOperationsService {
     });
 
     if (!current) {
-      throw new NotFoundException('Complaint not found');
+      throw new NotFoundException({
+        code: 'COMPLAINT_NOT_FOUND',
+        message: 'We could not find this reported problem.',
+      });
     }
 
     const now = new Date();
     const nextStatus = dto.status ?? current.status;
+
+    if (
+      (nextStatus === ComplaintStatus.RESOLVED || nextStatus === ComplaintStatus.CLOSED) &&
+      !(dto.resolution ?? current.resolution)?.trim()
+    ) {
+      throw new BadRequestException({
+        code: 'COMPLAINT_RESOLUTION_REQUIRED',
+        message: 'Enter a resolution before marking this reported problem as resolved.',
+      });
+    }
 
     const updated = await this.prisma.$transaction(async (tx) => {
       const row = await tx.complaint.update({
@@ -762,6 +828,15 @@ export class StaffOperationsService {
 
       return row;
     });
+
+    if (
+      (updated.status === ComplaintStatus.RESOLVED || updated.status === ComplaintStatus.CLOSED) &&
+      updated.sessionId
+    ) {
+      await this.sessionService.resumeCompletionAfterProblemResolution(
+        updated.sessionId,
+      );
+    }
 
     return { success: true, data: updated };
   }

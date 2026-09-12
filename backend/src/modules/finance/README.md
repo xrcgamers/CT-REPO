@@ -1,24 +1,19 @@
-# Caretake Contract Finance V2
+# Flutterwave Commission V2
 
-Copy these into:
+Place this directory at:
 
 ```text
-src/modules/finance/
+src/modules/finance/flutterwave/
 ```
 
-- contract-finance.constants.ts
-- contract-finance.controller.ts
-- contract-finance.service.ts
-- dto/declare-contract-payment.dto.ts
-- dto/confirm-contract-payment.dto.ts
+Then follow:
 
-Then apply `FINANCE_MODULE_PATCH.md`.
+1. `FINANCE_MODULE_PATCH.md`
+2. `MAIN_TS_PATCH.md`
+3. `ENVIRONMENT.md`
 
-No Prisma migration is required.
+No Prisma migration is required because the current V2 schema already
+contains PaymentTransaction, PaymentTransactionItem,
+CommissionObligation and the required statuses.
 
-Run:
-
-```bash
-npx prisma generate
-npm run build
-```
+Requires Node.js 18+ because FlutterwaveClient uses the built-in `fetch`.

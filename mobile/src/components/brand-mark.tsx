@@ -1,5 +1,6 @@
+import { typography as careTypography } from '@/design/typography';
 import { StyleSheet, Text, View } from 'react-native';
-import { theme } from '@/lib/theme';
+import { mobileTheme as theme } from '@/features/mobile/ui/theme';
 
 type Props = {
   size?: number;
@@ -29,7 +30,7 @@ export function BrandMark({ size = 86 }: Props) {
           },
         ]}
       >
-        <Text style={[styles.letter, { fontSize: size * 0.36 }]}>C</Text>
+        <Text style={styles.letter}>C</Text>
       </View>
     </View>
   );
@@ -47,8 +48,7 @@ const styles = StyleSheet.create({
     backgroundColor: theme.colors.primary,
   },
   letter: {
-    color: theme.colors.white,
-    fontWeight: '800',
-    letterSpacing: -1,
+    ...careTypography.pageTitle,
+    color: theme.colors.text,
   },
 });

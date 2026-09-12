@@ -1,3 +1,4 @@
+import { typography as careTypography } from '@/design/typography';
 import {
   useCallback,
   useState,
@@ -28,9 +29,10 @@ import {
   type CaretakerAssignment,
 } from '@/lib/caretaker-api';
 
-import { theme } from '@/lib/theme';
+import { mobileTheme as theme } from '@/design';
+import { getUserErrorMessage } from '@/lib/user-error';
 
-export default function CaretakerScheduleScreen() {
+export default function CareTakerScheduleScreen() {
   const { session } = useAuth();
 
   const [assignments, setAssignments] =
@@ -57,15 +59,20 @@ export default function CaretakerScheduleScreen() {
         );
 
       setAssignments(
-        response.data.filter(
-          (assignment) =>
-            assignment.status === 'ACTIVE',
-        ),
+        response.data
+          .filter(assignment => assignment.status === 'ACTIVE')
+          .sort(
+            (a, b) =>
+              new Date(a.scheduledStartAt).getTime() -
+              new Date(b.scheduledStartAt).getTime(),
+          ),
       );
     } catch (e: any) {
       setError(
-        e?.message ||
-          'We could not load your schedule.',
+        getUserErrorMessage(
+          e,
+          'We could not load your schedule. Please try again.',
+        ),
       );
     } finally {
       setLoading(false);
@@ -103,13 +110,13 @@ export default function CaretakerScheduleScreen() {
       <ScrollView
         contentContainerStyle={styles.screen}
       >
-        <Text style={styles.title}>
-          Schedule
-        </Text>
-
-        <Text style={styles.subtitle}>
-          Your confirmed care assignments
-        </Text>
+        <View style={styles.headerCopy}>
+          <Text style={styles.eyebrow}>YOUR WORK</Text>
+          <Text style={styles.title}>Schedule</Text>
+          <Text style={styles.subtitle}>
+            Confirmed and upcoming care assignments
+          </Text>
+        </View>
 
         {loading ? (
           <View style={styles.center}>
@@ -155,6 +162,15 @@ export default function CaretakerScheduleScreen() {
               Confirmed assignments and
               contract sessions will appear
               here.
+            </Text>
+          </View>
+        ) : null}
+
+        {!loading && !error && assignments.length > 0 ? (
+          <View style={styles.scheduleSummary}>
+            <Text style={styles.scheduleSummaryValue}>{assignments.length}</Text>
+            <Text style={styles.scheduleSummaryText}>
+              confirmed assignment{assignments.length === 1 ? '' : 's'}
             </Text>
           </View>
         ) : null}
@@ -385,29 +401,71 @@ function formatDateTime(
 }
 
 const styles = StyleSheet.create({
+  eyebrow: {
+    ...theme.typography.label,
+    color: theme.colors.primary,
+  },
   safe: {
     flex: 1,
     backgroundColor:
-      theme.colors.midnight,
+      theme.colors.background,
   },
 
   screen: {
     flexGrow: 1,
     padding: 20,
-    paddingBottom: 40,
+    paddingBottom: 80,
+  },
+
+  headerRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 12,
+    marginBottom: 20,
+  },
+  headerCopy: {
+    flex: 1,
+  },
+  backButton: {
+    minHeight: 38,
+    paddingHorizontal: 11,
+    borderRadius: 19,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: theme.colors.primarySoft,
+  },
+  backButtonText: {
+    ...careTypography.button,
+    color: theme.colors.primary,
+  },
+  scheduleSummary: {
+    marginBottom: 14,
+    padding: 14,
+    borderRadius: 16,
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    gap: 7,
+    backgroundColor: theme.colors.primarySoft,
+  },
+  scheduleSummaryValue: {
+    ...careTypography.body,
+    color: theme.colors.primary,
+  },
+  scheduleSummaryText: {
+    ...careTypography.body,
+    color: theme.colors.textSecondary,
   },
 
   title: {
-    color: theme.colors.white,
-    fontSize: 28,
-    fontWeight: '800',
+    ...careTypography.headline,
+    color: theme.colors.text,
   },
 
   subtitle: {
+    ...careTypography.headline,
     marginTop: 5,
-    marginBottom: 22,
-    color: theme.colors.muted,
-    fontSize: 13,
+    marginBottom: 0,
+    color: theme.colors.textSecondary,
   },
 
   center: {
@@ -417,32 +475,31 @@ const styles = StyleSheet.create({
   },
 
   loadingText: {
+    ...careTypography.body,
     marginTop: 10,
-    color: theme.colors.muted,
-    fontSize: 12,
+    color: theme.colors.textSecondary,
   },
 
   errorBox: {
     padding: 15,
     borderRadius: 16,
     backgroundColor:
-      'rgba(231,76,60,.08)',
+      theme.colors.dangerSoft,
     borderWidth: 1,
     borderColor:
-      'rgba(231,76,60,.40)',
+      theme.colors.danger,
   },
 
   errorText: {
-    color: '#FF9C91',
-    fontSize: 12,
+    ...careTypography.body,
+    color: theme.colors.danger,
   },
 
   retry: {
+    ...careTypography.button,
     marginTop: 9,
     color:
-      theme.colors.primaryLight,
-    fontSize: 12,
-    fontWeight: '800',
+      theme.colors.primary,
   },
 
   empty: {
@@ -452,24 +509,23 @@ const styles = StyleSheet.create({
   },
 
   mark: {
+    ...careTypography.body,
     color:
-      theme.colors.primaryLight,
-    fontSize: 36,
+      theme.colors.primary,
   },
 
   emptyTitle: {
+    ...careTypography.headline,
     marginTop: 16,
-    color: theme.colors.white,
-    fontSize: 18,
-    fontWeight: '800',
+    color: theme.colors.text,
   },
 
   emptyBody: {
+    ...careTypography.body,
     marginTop: 8,
     maxWidth: 300,
-    color: theme.colors.muted,
+    color: theme.colors.textSecondary,
     textAlign: 'center',
-    lineHeight: 21,
   },
 
   card: {
@@ -477,7 +533,7 @@ const styles = StyleSheet.create({
     padding: 18,
     borderRadius: 20,
     backgroundColor:
-      theme.colors.onyx,
+      theme.colors.surface,
     borderWidth: 1,
     borderColor:
       theme.colors.border,
@@ -494,15 +550,14 @@ const styles = StyleSheet.create({
   },
 
   service: {
-    color: theme.colors.white,
-    fontSize: 18,
-    fontWeight: '800',
+    ...careTypography.headline,
+    color: theme.colors.text,
   },
 
   reference: {
+    ...careTypography.body,
     marginTop: 4,
-    color: theme.colors.muted,
-    fontSize: 10,
+    color: theme.colors.textSecondary,
   },
 
   statusPill: {
@@ -510,14 +565,13 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
     borderRadius: 999,
     backgroundColor:
-      'rgba(35,169,189,.12)',
+      theme.colors.primarySoft,
   },
 
   statusText: {
+    ...careTypography.label,
     color:
-      theme.colors.primaryLight,
-    fontSize: 10,
-    fontWeight: '800',
+      theme.colors.primary,
   },
 
   divider: {
@@ -534,17 +588,16 @@ const styles = StyleSheet.create({
   },
 
   rowLabel: {
+    ...careTypography.label,
     width: 70,
-    color: theme.colors.muted,
-    fontSize: 11,
+    color: theme.colors.textSecondary,
   },
 
   rowValue: {
+    ...careTypography.body,
     flex: 1,
     color:
       theme.colors.textSecondary,
-    fontSize: 12,
-    fontWeight: '600',
   },
 
   openRow: {
@@ -561,22 +614,21 @@ const styles = StyleSheet.create({
   },
 
   openText: {
+    ...careTypography.body,
     color:
-      theme.colors.primaryLight,
-    fontSize: 12,
-    fontWeight: '800',
+      theme.colors.primary,
   },
 
   chevron: {
+    ...careTypography.body,
     color:
-      theme.colors.primaryLight,
-    fontSize: 24,
+      theme.colors.primary,
   },
 
   sessionMissing: {
+    ...careTypography.body,
     marginTop: 8,
     color: theme.colors.warning,
-    fontSize: 11,
   },
 
   pressed: {

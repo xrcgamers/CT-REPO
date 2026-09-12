@@ -21,6 +21,13 @@ import {
   LoginDto,
   RefreshTokenDto,
   RegisterDto,
+  StartClientRegistrationDto,
+  VerifyClientRegistrationDto,
+  StartPasswordRecoveryDto,
+  VerifyPasswordRecoveryDto,
+  ResetPasswordDto,
+  VerifySecurityCodeDto,
+  ChangePasswordDto,
 } from './dto';
 import { UpdateProfileDto } from './dto/update-profile.dto';
 import { VerifyPhoneDto } from './dto/verify-phone.dto';
@@ -45,6 +52,81 @@ export class AuthController {
     @Body() registerDto: RegisterDto,
   ) {
     return this.authService.register(registerDto);
+  }
+
+
+  @Post('client-registration/start')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Start client registration and send mandatory phone OTP',
+  })
+  startClientRegistration(
+    @Body() dto: StartClientRegistrationDto,
+  ) {
+    return this.authService.startClientRegistration(dto);
+  }
+
+  @Post('client-registration/verify')
+  @HttpCode(HttpStatus.CREATED)
+  @ApiOperation({
+    summary: 'Verify phone OTP, create the client account, and issue a session',
+  })
+  verifyClientRegistration(
+    @Body() dto: VerifyClientRegistrationDto,
+  ) {
+    return this.authService.verifyClientRegistration(dto);
+  }
+
+
+  @Post('password-recovery/start')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Send a password recovery code by SMS' })
+  startPasswordRecovery(@Body() dto: StartPasswordRecoveryDto) {
+    return this.authService.startPasswordRecovery(dto);
+  }
+
+  @Post('password-recovery/verify')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Verify recovery code and issue a single-use reset authorization' })
+  verifyPasswordRecovery(@Body() dto: VerifyPasswordRecoveryDto) {
+    return this.authService.verifyPasswordRecovery(dto);
+  }
+
+  @Post('password-recovery/reset')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Reset password and revoke every existing session' })
+  resetPassword(@Body() dto: ResetPasswordDto) {
+    return this.authService.resetPassword(dto);
+  }
+
+  @Post('password-change/send-code')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Send authenticated password-change code to verified phone' })
+  sendPasswordChangeCode(@Request() req: any) {
+    return this.authService.sendPasswordChangeCode(req.user.id);
+  }
+
+  @Post('password-change/verify-code')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Verify password-change code and issue single-use authorization' })
+  verifyPasswordChangeCode(@Request() req: any, @Body() dto: VerifySecurityCodeDto) {
+    return this.authService.verifyPasswordChangeCode(req.user.id, dto.code);
+  }
+
+  @Post('password-change/complete')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Change password, revoke other sessions, keep current session' })
+  changePassword(
+    @Request() req: { user: { id: string; sessionId: string } },
+    @Body() dto: ChangePasswordDto,
+  ) {
+    return this.authService.changePassword(req.user.id, req.user.sessionId, dto);
   }
 
   @Post('login')

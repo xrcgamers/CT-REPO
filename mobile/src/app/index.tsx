@@ -1,3 +1,4 @@
+import { typography as careTypography } from '@/design/typography';
 import { Redirect } from 'expo-router';
 import {
   ActivityIndicator,
@@ -7,7 +8,7 @@ import {
 } from 'react-native';
 
 import { useAuth } from '../context/auth-context';
-import { theme } from '../lib/theme';
+import { mobileTheme as theme } from '@/design/theme';
 
 export default function IndexScreen() {
   const {
@@ -41,7 +42,7 @@ export default function IndexScreen() {
 
   if (session.user.role === 'CLIENT') {
     return (
-      <Redirect href="/(client)/caretake" />
+      <Redirect href="/(client)/home" />
     );
   }
 
@@ -59,20 +60,18 @@ const styles = StyleSheet.create({
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: theme.colors.midnight,
+    backgroundColor: theme.colors.background,
   },
 
   brand: {
-    color: theme.colors.white,
-    fontSize: 30,
-    fontWeight: '800',
-    letterSpacing: -0.8,
+    ...careTypography.body,
+    color: theme.colors.text,
   },
 
   tagline: {
+    ...careTypography.body,
     marginTop: 5,
-    color: theme.colors.muted,
-    fontSize: 14,
+    color: theme.colors.textSecondary,
   },
 
   spinner: {

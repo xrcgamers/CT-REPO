@@ -1,3 +1,4 @@
+import { typography as careTypography } from '@/design/typography';
 import {
   useCallback,
   useEffect,
@@ -15,7 +16,7 @@ import {
 
 import * as Location from 'expo-location';
 
-import { theme } from '@/lib/theme';
+import { mobileTheme as theme } from '@/features/mobile/ui/theme';
 
 type Props = {
   latitude: number;
@@ -153,7 +154,7 @@ export function ServiceLocationMap({
         {locating ? (
           <ActivityIndicator
             color={
-              theme.colors.midnight
+              theme.colors.background
             }
           />
         ) : (
@@ -178,45 +179,42 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     padding: 20,
     backgroundColor:
-      theme.colors.card,
+      theme.colors.surface,
     borderWidth: 1,
     borderColor:
       theme.colors.border,
   },
 
   icon: {
+    ...careTypography.body,
     color:
       theme.colors.primaryLight,
-    fontSize: 34,
   },
 
   title: {
+    ...careTypography.headline,
     marginTop: 8,
-    color: theme.colors.white,
-    fontSize: 15,
-    fontWeight: '800',
+    color: theme.colors.text,
   },
 
   coords: {
+    ...careTypography.body,
     marginTop: 6,
     color:
       theme.colors.textSecondary,
-    fontSize: 12,
   },
 
   note: {
+    ...careTypography.body,
     marginTop: 10,
-    color: theme.colors.muted,
-    fontSize: 11,
-    lineHeight: 17,
+    color: theme.colors.textSecondary,
     textAlign: 'center',
   },
 
   error: {
+    ...careTypography.body,
     marginTop: 10,
-    color: '#FF9C91',
-    fontSize: 11,
-    lineHeight: 16,
+    color: theme.colors.danger,
     textAlign: 'center',
   },
 
@@ -237,9 +235,8 @@ const styles = StyleSheet.create({
   },
 
   buttonText: {
+    ...careTypography.button,
     color:
-      theme.colors.midnight,
-    fontSize: 13,
-    fontWeight: '900',
+      theme.colors.background,
   },
 });

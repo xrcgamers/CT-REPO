@@ -1,9 +1,12 @@
+import { RequestSessionFinishDto } from './dto/request-session-finish.dto';
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   HttpException,
   HttpStatus,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import {
@@ -21,6 +24,9 @@ import {
   SessionStatus,
 } from '@prisma/client';
 import {
+  createCipheriv,
+  createDecipheriv,
+  randomBytes,
   randomInt,
 } from 'crypto';
 import * as bcrypt from 'bcrypt';
@@ -31,6 +37,15 @@ import {
 import {
   AddSessionActivityDto,
 } from './dto/add-session-activity.dto';
+import {
+  RemoveSessionActivityDto,
+} from './dto/remove-session-activity.dto';
+import {
+  ActivityPolicyService,
+} from '../activities/activity-policy.service';
+import {
+  NotificationService,
+} from '../communications/notification.service';
 import {
   ArriveSessionDto,
 } from './dto/arrive-session.dto';
@@ -49,11 +64,16 @@ import {
 
 @Injectable()
 export class SessionService {
+  private readonly logger = new Logger('SessionService');
   constructor(
     private readonly prisma:
       PrismaService,
     private readonly sessionQueue:
       SessionQueueService,
+    private readonly activityPolicyService:
+      ActivityPolicyService,
+    private readonly notificationService:
+      NotificationService,
   ) {}
 
   async getSession(
@@ -76,6 +96,17 @@ export class SessionService {
           activities: {
             orderBy: {
               createdAt: 'asc',
+            },
+          },
+          events: {
+            orderBy: {
+              occurredAt: 'asc',
+            },
+            select: {
+              id: true,
+              type: true,
+              occurredAt: true,
+              metadata: true,
             },
           },
           caretaker: {
@@ -111,57 +142,20 @@ export class SessionService {
   session.booking
     .pricingSnapshot;
 
-let billing:
-  | {
-      currency: string;
-      hourlyRate: number;
-      actualBillableMinutes: number;
-      expectedAmount: number;
+const workedMinutes =
+  session.actualWorkedSeconds === null
+    ? null
+    : Math.max(0, Math.ceil(session.actualWorkedSeconds / 60));
+
+const billing = pricingSnapshot
+  ? {
+      currency: pricingSnapshot.currency,
+      workedMinutes,
+      // Ordinary MVP1 bookings are price-snapshot protected. Actual elapsed
+      // time is operational/reporting data and must not silently reprice care.
+      expectedAmount: pricingSnapshot.finalAmount,
     }
-  | null = null;
-
-if (
-  (
-    session.status ===
-      SessionStatus.COMPLETED ||
-    session.status ===
-      SessionStatus.COMPLETED_AUTO
-  ) &&
-  session.actualWorkedSeconds !==
-    null &&
-  pricingSnapshot
-    ?.appliedHourlyRate
-) {
-  const actualBillableMinutes =
-    Math.max(
-      0,
-      Math.ceil(
-        session.actualWorkedSeconds /
-          60,
-      ),
-    );
-
-  billing = {
-    currency:
-      pricingSnapshot.currency,
-
-    hourlyRate:
-      pricingSnapshot
-        .appliedHourlyRate,
-
-    actualBillableMinutes,
-
-    expectedAmount:
-      Math.round(
-        (
-          actualBillableMinutes *
-          pricingSnapshot
-            .appliedHourlyRate
-        ) /
-          60,
-      ),
-  };
-}
+  : null;
 
     return {
   success: true,
@@ -425,9 +419,10 @@ if (
     if (
       role !== Role.CLIENT
     ) {
-      throw new ForbiddenException(
-        'Only the client can request the session start PIN',
-      );
+      throw new ForbiddenException({
+        code: 'START_PIN_CLIENT_ONLY',
+        message: 'Only the client can request the session verification code.',
+      });
     }
 
     const session =
@@ -440,9 +435,38 @@ if (
       session.status !==
       SessionStatus.CT_ARRIVED
     ) {
-      throw new BadRequestException(
-        'The caretaker must be marked arrived before a start PIN can be issued',
-      );
+      throw new BadRequestException({
+        code: 'CARETAKER_NOT_ARRIVED',
+        message: 'The verification code is available after the caretaker confirms arrival.',
+      });
+    }
+
+    const existingPin = await this.prisma.sessionPin.findUnique({
+      where: { sessionId: session.id },
+    });
+
+    if (
+      existingPin &&
+      !existingPin.consumedAt &&
+      existingPin.expiresAt > new Date()
+    ) {
+      if (!existingPin.encryptedPin) {
+        throw new ConflictException({
+          code: 'START_PIN_RECOVERY_UNAVAILABLE',
+          message: 'The existing verification code cannot be recovered. Wait for it to expire, then generate a new code.',
+        });
+      }
+
+      return {
+        success: true,
+        idempotent: true,
+        message: 'Your active verification code is ready.',
+        data: {
+          sessionId: session.id,
+          pin: this.decryptStartPin(existingPin.encryptedPin),
+          expiresAt: existingPin.expiresAt,
+        },
+      };
     }
 
     const pin =
@@ -461,6 +485,8 @@ if (
         pin,
         10,
       );
+    const encryptedPin =
+      this.encryptStartPin(pin);
 
     const expiresAt =
       new Date(
@@ -477,6 +503,7 @@ if (
         sessionId:
           session.id,
         pinHash,
+        encryptedPin,
         expiresAt,
         attemptCount: 0,
         maxAttempts: 5,
@@ -485,6 +512,7 @@ if (
       },
       update: {
         pinHash,
+        encryptedPin,
         expiresAt,
         attemptCount: 0,
         maxAttempts: 5,
@@ -504,6 +532,48 @@ if (
         expiresAt,
       },
     };
+  }
+
+  private getStartPinEncryptionKey() {
+    const encoded = process.env.START_PIN_ENCRYPTION_KEY?.trim();
+    if (!encoded) {
+      throw new Error('START_PIN_ENCRYPTION_KEY is not configured');
+    }
+    const key = Buffer.from(encoded, 'base64');
+    if (key.length !== 32) {
+      throw new Error('START_PIN_ENCRYPTION_KEY must be a base64-encoded 32-byte key');
+    }
+    return key;
+  }
+
+  private encryptStartPin(pin: string) {
+    const iv = randomBytes(12);
+    const cipher = createCipheriv('aes-256-gcm', this.getStartPinEncryptionKey(), iv);
+    const ciphertext = Buffer.concat([cipher.update(pin, 'utf8'), cipher.final()]);
+    const tag = cipher.getAuthTag();
+    return `v1.${iv.toString('base64url')}.${tag.toString('base64url')}.${ciphertext.toString('base64url')}`;
+  }
+
+  private decryptStartPin(value: string) {
+    try {
+      const [version, ivText, tagText, ciphertextText] = value.split('.');
+      if (version !== 'v1' || !ivText || !tagText || !ciphertextText) throw new Error('invalid');
+      const decipher = createDecipheriv(
+        'aes-256-gcm',
+        this.getStartPinEncryptionKey(),
+        Buffer.from(ivText, 'base64url'),
+      );
+      decipher.setAuthTag(Buffer.from(tagText, 'base64url'));
+      return Buffer.concat([
+        decipher.update(Buffer.from(ciphertextText, 'base64url')),
+        decipher.final(),
+      ]).toString('utf8');
+    } catch {
+      throw new ConflictException({
+        code: 'START_PIN_RECOVERY_UNAVAILABLE',
+        message: 'The active verification code could not be recovered. Wait for it to expire, then generate a new code.',
+      });
+    }
   }
 
   async verifyStartPin(
@@ -536,9 +606,10 @@ if (
       session.status !==
       SessionStatus.CT_ARRIVED
     ) {
-      throw new BadRequestException(
-        `PIN cannot be verified while session is ${session.status}`,
-      );
+      throw new BadRequestException({
+        code: 'START_PIN_NOT_AVAILABLE',
+        message: 'The verification code can only be used after the caretaker has arrived and before the session starts.',
+      });
     }
 
     const pinRecord =
@@ -550,9 +621,10 @@ if (
       });
 
     if (!pinRecord) {
-      throw new BadRequestException(
-        'No active start PIN exists for this session',
-      );
+      throw new BadRequestException({
+        code: 'START_PIN_NOT_ISSUED',
+        message: 'The client has not generated a verification code yet. Ask the client to show the code.',
+      });
     }
 
     const now = new Date();
@@ -560,9 +632,10 @@ if (
     if (
       pinRecord.consumedAt
     ) {
-      throw new BadRequestException(
-        'This session PIN has already been used',
-      );
+      throw new BadRequestException({
+        code: 'START_PIN_ALREADY_USED',
+        message: 'This verification code has already been used.',
+      });
     }
 
     if (
@@ -571,7 +644,10 @@ if (
         now
     ) {
       throw new HttpException(
-        'Too many incorrect PIN attempts. Try again later.',
+        {
+          code: 'START_PIN_ATTEMPTS_EXCEEDED',
+          message: 'Too many incorrect verification attempts. Please wait 5 minutes before trying again.',
+        },
         HttpStatus.TOO_MANY_REQUESTS,
       );
     }
@@ -580,9 +656,10 @@ if (
       pinRecord.expiresAt <=
       now
     ) {
-      throw new BadRequestException(
-        'Session PIN has expired. Ask the client for a new PIN.',
-      );
+      throw new BadRequestException({
+        code: 'START_PIN_EXPIRED',
+        message: 'This verification code has expired. Ask the client to generate a new code.',
+      });
     }
 
     const valid =
@@ -620,14 +697,18 @@ if (
 
       if (shouldLock) {
         throw new HttpException(
-          'Too many incorrect PIN attempts. Try again later.',
+          {
+            code: 'START_PIN_ATTEMPTS_EXCEEDED',
+            message: 'Too many incorrect verification attempts. Please wait 5 minutes before trying again.',
+          },
           HttpStatus.TOO_MANY_REQUESTS,
         );
       }
 
-      throw new BadRequestException(
-        'Incorrect session PIN',
-      );
+      throw new BadRequestException({
+        code: 'START_PIN_INCORRECT',
+        message: 'That verification code is incorrect. Check the 4-digit code with the client and try again.',
+      });
     }
 
     const result =
@@ -657,9 +738,10 @@ if (
             current.status !==
             SessionStatus.CT_ARRIVED
           ) {
-            throw new BadRequestException(
-              `Session cannot start from ${current.status}`,
-            );
+            throw new BadRequestException({
+              code: 'START_PIN_NOT_AVAILABLE',
+              message: 'This session can no longer be started with a verification code.',
+            });
           }
 
           const currentPin =
@@ -674,9 +756,10 @@ if (
             !currentPin ||
             currentPin.consumedAt
           ) {
-            throw new BadRequestException(
-              'Session PIN is no longer available',
-            );
+            throw new BadRequestException({
+              code: 'START_PIN_ALREADY_USED',
+              message: 'This verification code is no longer available. Refresh the session before trying again.',
+            });
           }
 
           const startedAt =
@@ -798,6 +881,60 @@ if (
       session.status,
     );
 
+    const booking =
+      await this.prisma.booking.findUnique({
+        where: {
+          id: session.bookingId,
+        },
+        select: {
+          serviceType: true,
+        },
+      });
+
+    if (!booking) {
+      throw new NotFoundException(
+        'Booking not found',
+      );
+    }
+
+    const [validated] =
+      await this.activityPolicyService
+        .validateBookingActivities(
+          booking.serviceType,
+          [dto.title],
+        );
+
+    if (!validated) {
+      throw new BadRequestException(
+        'Activity title is required',
+      );
+    }
+
+    const duplicate =
+      await this.prisma.sessionActivity
+        .findFirst({
+          where: {
+            sessionId:
+              session.id,
+            removedAt: null,
+            title: {
+              equals:
+                String(validated.title),
+              mode:
+                'insensitive',
+            },
+          },
+          select: {
+            id: true,
+          },
+        });
+
+    if (duplicate) {
+      throw new BadRequestException(
+        'This activity is already on the active session checklist',
+      );
+    }
+
     const now =
       new Date();
 
@@ -810,13 +947,14 @@ if (
                 sessionId:
                   session.id,
                 title:
-                  dto.title.trim(),
+                  String(validated.title),
                 description:
-                  dto.description?.trim(),
+                  dto.description?.trim() ||
+                  null,
                 createdById:
                   userId,
                 status:
-                  SessionActivityStatus.PENDING,
+                  SessionActivityStatus.REQUIRES_REVIEW,
               },
             });
 
@@ -835,6 +973,12 @@ if (
                   created.id,
                 title:
                   created.title,
+                source:
+                  validated.source,
+                approvalRequired:
+                  true,
+                notificationAudience:
+                  'CARETAKER',
               },
             },
           });
@@ -843,11 +987,186 @@ if (
         },
       );
 
+    const caretaker =
+      await this.prisma.caretakerProfile.findUnique({
+        where: { id: session.caretakerId },
+        select: { userId: true },
+      });
+    if (caretaker) {
+      await this.safeNotify({
+        userId: caretaker.userId,
+        type: 'SYSTEM',
+        title: 'Session activity added',
+        body: `${activity.title} was added to the active care session.`,
+        referenceType: 'Session',
+        referenceId: session.id,
+        actionRequired: true,
+      });
+    }
     return {
       success: true,
-      message:
-        'Activity added to session',
-      data: activity,
+      message: 'Activity added successfully.',
+      data: {
+        ...activity,
+        approvalRequired:
+          true,
+      },
+    };
+  }
+
+  async removeActivity(
+    userId: string,
+    role: Role,
+    sessionId: string,
+    activityId: string,
+    dto: RemoveSessionActivityDto,
+  ) {
+    if (
+      role !== Role.CLIENT
+    ) {
+      throw new ForbiddenException(
+        'Only the client can remove activities during a session',
+      );
+    }
+
+    const session =
+      await this.getClientSession(
+        userId,
+        sessionId,
+      );
+
+    this.assertSessionInProgress(
+      session.status,
+    );
+
+    const activity =
+      await this.getSessionActivity(
+        session.id,
+        activityId,
+      );
+
+    if (
+      activity.status ===
+        SessionActivityStatus.COMPLETED
+    ) {
+      throw new BadRequestException(
+        'A completed activity cannot be removed',
+      );
+    }
+
+    if (
+      activity.status ===
+        SessionActivityStatus.REMOVED
+    ) {
+      return {
+        success: true,
+        message:
+          'Activity is already removed',
+        data: activity,
+      };
+    }
+
+    const now =
+      new Date();
+    const reason =
+      dto.reason?.trim() ||
+      'Removed by client during active session';
+
+    const updated =
+      await this.prisma.$transaction(
+        async (tx) => {
+          const current =
+            await tx.sessionActivity.findUnique({
+              where: {
+                id:
+                  activity.id,
+              },
+            });
+
+          if (
+            !current ||
+            current.sessionId !==
+              session.id
+          ) {
+            throw new NotFoundException(
+              'Session activity not found',
+            );
+          }
+
+          if (
+            current.status ===
+              SessionActivityStatus.COMPLETED
+          ) {
+            throw new BadRequestException(
+              'A completed activity cannot be removed',
+            );
+          }
+
+          const changed =
+            await tx.sessionActivity.update({
+              where: {
+                id:
+                  current.id,
+              },
+              data: {
+                status:
+                  SessionActivityStatus.REMOVED,
+                removedAt:
+                  now,
+                removedById:
+                  userId,
+                removalReason:
+                  reason,
+              },
+            });
+
+          await tx.sessionEvent.create({
+            data: {
+              sessionId:
+                session.id,
+              type:
+                SessionEventType.ACTIVITY_REMOVED,
+              actorId:
+                userId,
+              occurredAt:
+                now,
+              metadata: {
+                activityId:
+                  changed.id,
+                title:
+                  changed.title,
+                previousStatus:
+                  current.status,
+                reason,
+                notificationAudience:
+                  'CARETAKER',
+              },
+            },
+          });
+
+          return changed;
+        },
+      );
+
+    const caretaker =
+      await this.prisma.caretakerProfile.findUnique({
+        where: { id: session.caretakerId },
+        select: { userId: true },
+      });
+    if (caretaker) {
+      await this.safeNotify({
+        userId: caretaker.userId,
+        type: 'SYSTEM',
+        title: 'Session activity removed',
+        body: `${updated.title} was removed from the active care session.`,
+        referenceType: 'Session',
+        referenceId: session.id,
+      });
+    }
+    return {
+      success: true,
+      message: 'Activity removed successfully.',
+      data: updated,
     };
   }
 
@@ -889,13 +1208,18 @@ if (
       };
     }
 
-    if (
-      activity.status !==
-      SessionActivityStatus.PENDING
-    ) {
-      throw new BadRequestException(
-        `Activity cannot be started from ${activity.status}`,
-      );
+    const canStart =
+      activity.status ===
+        SessionActivityStatus.PENDING ||
+      activity.status ===
+        SessionActivityStatus.REQUIRES_REVIEW;
+
+    if (!canStart) {
+      throw new BadRequestException({
+        code: 'ACTIVITY_CANNOT_BE_STARTED',
+        message:
+          'This activity cannot be started in its current state. Refresh Active Care and try again.',
+      });
     }
 
     const now =
@@ -955,6 +1279,11 @@ if (
               metadata: {
                 activityId:
                   changed.id,
+                acceptedClientChange:
+                  activity.status ===
+                  SessionActivityStatus.REQUIRES_REVIEW,
+                previousStatus:
+                  activity.status,
               },
             },
           });
@@ -1711,6 +2040,7 @@ if (
     userId: string,
     role: Role,
     sessionId: string,
+    dto: RequestSessionFinishDto = {},
   ) {
     this.assertCaretakerRole(
       role,
@@ -1721,6 +2051,23 @@ if (
         userId,
         sessionId,
       );
+
+    const reportActivities = session.activities ?? [];
+    const unresolvedActivities = reportActivities.filter(
+      (activity) =>
+        ![
+          SessionActivityStatus.COMPLETED,
+          SessionActivityStatus.CANNOT_PERFORM,
+          SessionActivityStatus.REMOVED,
+        ].some(status => status === activity.status),
+    );
+    if (unresolvedActivities.length > 0) {
+      throw new BadRequestException({
+        code: 'ACTIVITY_REPORT_INCOMPLETE',
+        message: 'Complete each care activity or mark it as unable to be completed before requesting session completion.',
+      });
+    }
+    const reportNotes = dto.notes?.trim() || undefined;
 
     if (
       session.status ===
@@ -1748,9 +2095,10 @@ if (
       session.status !==
       SessionStatus.IN_PROGRESS
     ) {
-      throw new BadRequestException(
-        `Session cannot request completion from ${session.status}`,
-      );
+      throw new BadRequestException({
+        code: 'COMPLETION_NOT_AVAILABLE',
+        message: 'Completion can only be requested while the care session is in progress.',
+      });
     }
 
     if (
@@ -1844,6 +2192,16 @@ if (
                   frozenWorkedSeconds,
                 autoCompleteAfterMinutes:
                   SESSION_AUTO_COMPLETE_MINUTES,
+                caretakerReport: {
+                  notes: reportNotes,
+                  activities: reportActivities.map((activity) => ({
+                    activityId: activity.id,
+                    title: activity.title,
+                    status: activity.status,
+                    completedAt: activity.completedAt,
+                    skippedReason: activity.removalReason ?? activity.flagReason ?? null,
+                  })),
+                },
               },
             },
           });
@@ -1893,10 +2251,8 @@ if (
       );
 
     if (
-      session.status ===
-        SessionStatus.COMPLETED ||
-      session.status ===
-        SessionStatus.COMPLETED_AUTO
+      session.status === SessionStatus.COMPLETION_CONFIRMED ||
+      session.status === SessionStatus.COMPLETED
     ) {
       return {
         success: true,
@@ -1941,6 +2297,12 @@ if (
       await this.prisma.session.findUnique({
         where: {
           id: sessionId,
+        },
+        include: {
+          activities: {
+            orderBy: { createdAt: 'asc' },
+          },
+          pin: true,
         },
       });
 
@@ -2023,10 +2385,26 @@ if (
       };
     }
 
+    const unresolvedProblem = await this.prisma.complaint.findFirst({
+      where: {
+        sessionId: session.id,
+        status: { in: ['OPEN', 'UNDER_REVIEW', 'AWAITING_CLIENT', 'AWAITING_CARETAKER'] },
+      },
+      select: { id: true },
+    });
+
+    if (unresolvedProblem) {
+      return {
+        success: true,
+        paused: true,
+        reason: 'COMPLETION_BLOCKED_BY_REPORTED_PROBLEM',
+      };
+    }
+
     const completed =
       await this.completeSession(
         session.id,
-        SessionStatus.COMPLETED_AUTO,
+        SessionStatus.COMPLETION_CONFIRMED,
         SessionCompletionMethod.AUTO_CONFIRMED,
         SessionEventType.SESSION_AUTO_COMPLETED,
         null,
@@ -2088,7 +2466,7 @@ if (
 
       await this.completeSession(
         session.id,
-        SessionStatus.COMPLETED_AUTO,
+        SessionStatus.COMPLETION_CONFIRMED,
         SessionCompletionMethod.AUTO_CONFIRMED,
         SessionEventType.SESSION_AUTO_COMPLETED,
         null,
@@ -2108,148 +2486,97 @@ if (
   }
 
   private async completeSession(
-  sessionId: string,
-  finalStatus: SessionStatus,
-  completionMethod: SessionCompletionMethod,
-  eventType: SessionEventType,
-  actorId: string | null,
-) {
-    const completedAt =
-      new Date();
+    sessionId: string,
+    _legacyFinalStatus: SessionStatus,
+    completionMethod: SessionCompletionMethod,
+    eventType: SessionEventType,
+    actorId: string | null,
+  ) {
+    const confirmedAt = new Date();
 
-    return this.prisma.$transaction(
-      async (tx) => {
-        const current =
-          await tx.session.findUnique({
-            where: {
-              id: sessionId,
-            },
-          });
+    const result = await this.prisma.$transaction(async (tx) => {
+      const current = await tx.session.findUnique({ where: { id: sessionId } });
+      if (!current) throw new NotFoundException('Session not found');
 
-        if (!current) {
-          throw new NotFoundException(
-            'Session not found',
-          );
-        }
+      if (current.status === SessionStatus.COMPLETION_CONFIRMED) return current;
+      if (current.status !== SessionStatus.COMPLETION_REQUESTED) {
+        throw new BadRequestException(
+          `Session cannot confirm completion from ${current.status}`,
+        );
+      }
+      if (!current.startedAt || !current.finishRequestedAt) {
+        throw new BadRequestException('Session timing information is incomplete');
+      }
 
-        if (
-          current.status ===
-            SessionStatus.COMPLETED ||
-          current.status ===
-            SessionStatus.COMPLETED_AUTO
-        ) {
-          return current;
-        }
-
-        if (
-          current.status !==
-          SessionStatus.COMPLETION_REQUESTED
-        ) {
-          throw new BadRequestException(
-            `Session cannot complete from ${current.status}`,
-          );
-        }
-
-        if (
-          !current.startedAt ||
-          !current.finishRequestedAt
-        ) {
-          throw new BadRequestException(
-            'Session timing information is incomplete',
-          );
-        }
-
-        const actualWorkedSeconds =
-          this.calculateWorkedSeconds(
-            current.startedAt,
-            current.finishRequestedAt,
-          );
-
-        const changed =
-          await tx.session.update({
-            where: {
-              id:
-                current.id,
-            },
-            data: {
-              status:
-                finalStatus,
-              completionMethod,
-              completedAt,
-              actualWorkedSeconds,
-            },
-          });
-
-        await tx.booking.update({
-          where: {
-            id:
-              current.bookingId,
-          },
-          data: {
-            status:
-              BookingStatus.COMPLETED,
-          },
+      const unresolvedProblem = await tx.complaint.findFirst({
+        where: {
+          sessionId: current.id,
+          status: { in: ['OPEN','UNDER_REVIEW','AWAITING_CLIENT','AWAITING_CARETAKER'] },
+        },
+        select: { id: true },
+      });
+      if (unresolvedProblem) {
+        throw new BadRequestException({
+          code: 'COMPLETION_BLOCKED_BY_REPORTED_PROBLEM',
+          message: 'Completion is paused while the reported problem is being reviewed. Payment cannot be completed until it is resolved.',
         });
+      }
 
-        await tx.caretakerAssignment.updateMany({
-          where: {
-            bookingId:
-              current.bookingId,
-            caretakerId:
-              current.caretakerId,
-            status:
-              AssignmentStatus.ACTIVE,
-          },
-          data: {
-            status:
-              AssignmentStatus.COMPLETED,
-          },
-        });
+      const actualWorkedSeconds = this.calculateWorkedSeconds(
+        current.startedAt, current.finishRequestedAt,
+      );
+      const changed = await tx.session.update({
+        where: { id: current.id },
+        data: {
+          status: SessionStatus.COMPLETION_CONFIRMED,
+          completionMethod,
+          completionConfirmedAt: confirmedAt,
+          actualWorkedSeconds,
+        },
+      });
 
-        await tx.caretakerProfile.update({
-          where: {
-            id:
-              current.caretakerId,
+      await tx.sessionEvent.create({
+        data: {
+          sessionId: current.id,
+          type: eventType,
+          actorId: actorId ?? undefined,
+          occurredAt: confirmedAt,
+          metadata: {
+            completionMethod,
+            actualWorkedSeconds,
+            finishRequestedAt: current.finishRequestedAt.toISOString(),
+            awaitingPhysicalPayment: true,
           },
-          data: {
-            availabilityStatus:
-              AvailabilityStatus.AVAILABLE,
-            totalJobs: {
-              increment: 1,
-            },
-            totalHours: {
-              increment:
-                Math.floor(
-                  actualWorkedSeconds /
-                    3600,
-                ),
-            },
-          },
-        });
+        },
+      });
+      return changed;
+    });
 
-        await tx.sessionEvent.create({
-          data: {
-            sessionId:
-              current.id,
-            type:
-              eventType,
-            actorId:
-              actorId ??
-              undefined,
-            occurredAt:
-              completedAt,
-            metadata: {
-              completionMethod,
-              actualWorkedSeconds,
-              finishRequestedAt:
-                current.finishRequestedAt.toISOString(),
-            },
-          },
-        });
+    const caretaker = await this.prisma.caretakerProfile.findUnique({
+      where: { id: result.caretakerId },
+      select: { userId: true },
+    });
+    if (caretaker) {
+      await this.safeNotify({
+        userId: caretaker.userId,
+        type: 'SESSION_COMPLETED',
+        title: 'Care completion confirmed',
+        body: 'Collect the physical payment, then confirm Payment Received.',
+        referenceType: 'Session',
+        referenceId: result.id,
+        actionRequired: true,
+      });
+    }
+    return result;
+  }
 
-        return changed;
-      },
-    );
+  private async safeNotify(input: Parameters<NotificationService['create']>[0]) {
+    try {
+      await this.notificationService.create(input);
+    } catch {
+      // The authoritative session mutation has already committed and must remain successful.
+      this.logger.warn('A sessionservice notification could not be created after the transaction committed.');
+    }
   }
 
   // =========================================================
@@ -2280,6 +2607,12 @@ if (
       await this.prisma.session.findUnique({
         where: {
           id: sessionId,
+        },
+        include: {
+          activities: {
+            orderBy: { createdAt: 'asc' },
+          },
+          pin: true,
         },
       });
 
@@ -2425,4 +2758,58 @@ if (
       ),
     );
   }
+  async resumeCompletionAfterProblemResolution(sessionId: string) {
+    const session = await this.prisma.session.findUnique({
+      where: { id: sessionId },
+      select: {
+        id: true,
+        status: true,
+        finishRequestedAt: true,
+      },
+    });
+
+    if (
+      !session ||
+      session.status !== SessionStatus.COMPLETION_REQUESTED ||
+      !session.finishRequestedAt
+    ) {
+      return { success: true, resumed: false };
+    }
+
+    const unresolved = await this.prisma.complaint.findFirst({
+      where: {
+        sessionId,
+        status: { in: ['OPEN', 'UNDER_REVIEW', 'AWAITING_CLIENT', 'AWAITING_CARETAKER'] },
+      },
+      select: { id: true },
+    });
+    if (unresolved) {
+      return { success: true, resumed: false };
+    }
+
+    const dueAt = new Date(
+      session.finishRequestedAt.getTime() +
+        SESSION_AUTO_COMPLETE_MINUTES * 60 * 1000,
+    );
+
+    if (dueAt.getTime() <= Date.now()) {
+      return this.handleAutoCompletion(
+        sessionId,
+        session.finishRequestedAt.toISOString(),
+      );
+    }
+
+    await this.sessionQueue.scheduleAutoCompletion(
+      sessionId,
+      session.finishRequestedAt,
+      SESSION_AUTO_COMPLETE_MINUTES,
+    );
+
+    return {
+      success: true,
+      resumed: true,
+      autoCompletionAt: dueAt.toISOString(),
+    };
+  }
+
 }

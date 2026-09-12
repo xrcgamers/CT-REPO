@@ -101,6 +101,13 @@ export class StaffOperationsController {
     return this.service.liveOperations();
   }
 
+  @Get('live-operations/:sessionId')
+  liveOperationDetail(
+    @Param('sessionId') sessionId: string,
+  ) {
+    return this.service.liveOperationDetail(sessionId);
+  }
+
   @Get('matching')
   @StaffPermissions(
     StaffPermission.MATCHING_MANAGE,

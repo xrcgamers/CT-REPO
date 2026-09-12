@@ -2,251 +2,366 @@ import {
   Body,
   Controller,
   Get,
-  Headers,
   Param,
   Post,
   Req,
   UseGuards,
 } from '@nestjs/common';
+
 import {
   Role,
 } from '@prisma/client';
 
 import {
-  JwtAuthGuard,
-} from '../auth/guards/jwt-auth.guard';
-import {
   Roles,
 } from '../auth/decorators/roles.decorator';
+
+import {
+  JwtAuthGuard,
+} from '../auth/guards/jwt-auth.guard';
+
 import {
   RolesGuard,
 } from '../auth/guards/roles.guard';
 
 import {
-  CancelContractSessionDto,
-} from './dto/cancel-contract-session.dto';
+  CreateContractRequestDto,
+} from './dto/create-contract-request.dto';
+
 import {
-  CreateContractDto,
-} from './dto/create-contract.dto';
+  RequestContractAmendmentDto,
+} from './dto/request-contract-amendment.dto';
+
 import {
-  RequestContractTimeChangeDto,
-} from './dto/request-contract-time-change.dto';
+  ReviewContractDto,
+} from './dto/review-contract.dto';
+
 import {
-  RequestReliefDto,
-} from './dto/request-relief.dto';
+  UpdateContractRequestDto,
+} from './dto/update-contract-request.dto';
+
 import {
   ContractService,
 } from './contract.service';
 
-interface AuthenticatedRequest {
+type AuthReq = {
   user: {
     id: string;
     role: Role;
-    sessionId: string;
   };
-  ip?: string;
-}
+};
 
-@Controller('mobile/contracts')
+@Controller()
 @UseGuards(
   JwtAuthGuard,
   RolesGuard,
 )
-@Roles(
-  Role.CLIENT,
-  Role.CARETAKER,
-)
 export class ContractController {
   constructor(
-    private readonly service:
+    private readonly contracts:
       ContractService,
   ) {}
 
-  @Post()
+  // ===========================================================================
+  // CLIENT
+  // ===========================================================================
+
+  @Post(
+    'mobile/client/contracts',
+  )
+  @Roles(
+    Role.CLIENT,
+  )
   create(
     @Req()
-    req: AuthenticatedRequest,
+    req: AuthReq,
+
     @Body()
-    dto: CreateContractDto,
+    dto: CreateContractRequestDto,
   ) {
-    return this.service.createContract(
+    return this.contracts.createClientRequest(
       req.user.id,
-      req.user.role,
       dto,
     );
   }
 
-  @Get()
-  list(
+  @Get(
+    'mobile/client/contracts',
+  )
+  @Roles(
+    Role.CLIENT,
+  )
+  mine(
     @Req()
-    req: AuthenticatedRequest,
+    req: AuthReq,
   ) {
-    return this.service.listMyContracts(
+    return this.contracts.listClientContracts(
       req.user.id,
-      req.user.role,
     );
   }
 
-  @Get(':contractId')
-  get(
+  @Get(
+    'mobile/client/contracts/:id',
+  )
+  @Roles(
+    Role.CLIENT,
+  )
+  detail(
     @Req()
-    req: AuthenticatedRequest,
-    @Param('contractId')
-    contractId: string,
-  ) {
-    return this.service.getContract(
-      req.user.id,
-      req.user.role,
-      contractId,
-    );
-  }
+    req: AuthReq,
 
-  @Post(':contractId/client-accept')
-  clientAccept(
-    @Req()
-    req: AuthenticatedRequest,
-    @Param('contractId')
-    contractId: string,
-    @Headers('user-agent')
-    userAgent?: string,
+    @Param('id')
+    id: string,
   ) {
-    return this.service.clientAcceptContract(
+    return this.contracts.getClientContract(
       req.user.id,
-      req.user.role,
-      contractId,
-      req.ip,
-      userAgent,
-    );
-  }
-
-  @Post(':contractId/caretaker-accept')
-  caretakerAccept(
-    @Req()
-    req: AuthenticatedRequest,
-    @Param('contractId')
-    contractId: string,
-  ) {
-    return this.service.caretakerAcceptContract(
-      req.user.id,
-      req.user.role,
-      contractId,
-    );
-  }
-
-  @Post(':contractId/generate-sessions')
-  generateSessions(
-    @Req()
-    req: AuthenticatedRequest,
-    @Param('contractId')
-    contractId: string,
-  ) {
-    return this.service.generateRollingSessionsForParticipant(
-      req.user.id,
-      req.user.role,
-      contractId,
+      id,
     );
   }
 
   @Post(
-    ':contractId/sessions/:contractSessionId/confirm-coming',
+    'mobile/client/contracts/:id/edit',
   )
-  confirmComing(
+  @Roles(
+    Role.CLIENT,
+  )
+  editPending(
     @Req()
-    req: AuthenticatedRequest,
-    @Param('contractId')
-    contractId: string,
-    @Param('contractSessionId')
-    contractSessionId: string,
-  ) {
-    return this.service.confirmComing(
-      req.user.id,
-      req.user.role,
-      contractId,
-      contractSessionId,
-    );
-  }
+    req: AuthReq,
 
-  @Post(
-    ':contractId/sessions/:contractSessionId/cancel',
-  )
-  cancelDate(
-    @Req()
-    req: AuthenticatedRequest,
-    @Param('contractId')
-    contractId: string,
-    @Param('contractSessionId')
-    contractSessionId: string,
+    @Param('id')
+    id: string,
+
     @Body()
-    dto: CancelContractSessionDto,
+    dto: UpdateContractRequestDto,
   ) {
-    return this.service.cancelContractSession(
+    return this.contracts.editPendingRequest(
       req.user.id,
-      req.user.role,
-      contractId,
-      contractSessionId,
+      id,
       dto,
     );
   }
 
   @Post(
-    ':contractId/sessions/:contractSessionId/request-time-change',
+    'mobile/client/contracts/:id/amendments',
   )
-  requestTimeChange(
+  @Roles(
+    Role.CLIENT,
+  )
+  requestAmendment(
     @Req()
-    req: AuthenticatedRequest,
-    @Param('contractId')
-    contractId: string,
-    @Param('contractSessionId')
-    contractSessionId: string,
+    req: AuthReq,
+
+    @Param('id')
+    id: string,
+
     @Body()
-    dto: RequestContractTimeChangeDto,
+    dto: RequestContractAmendmentDto,
   ) {
-    return this.service.requestTimeChange(
+    return this.contracts.requestAmendment(
       req.user.id,
-      req.user.role,
-      contractId,
-      contractSessionId,
+      id,
       dto,
     );
   }
 
   @Post(
-    ':contractId/sessions/:contractSessionId/accept-time-change',
+    'mobile/client/contracts/:id/cancel',
   )
-  acceptTimeChange(
+  @Roles(
+    Role.CLIENT,
+  )
+  cancel(
     @Req()
-    req: AuthenticatedRequest,
-    @Param('contractId')
-    contractId: string,
-    @Param('contractSessionId')
-    contractSessionId: string,
+    req: AuthReq,
+
+    @Param('id')
+    id: string,
+
+    @Body()
+    dto: ReviewContractDto,
   ) {
-    return this.service.acceptTimeChange(
+    return this.contracts.cancelContract(
       req.user.id,
-      req.user.role,
-      contractId,
-      contractSessionId,
+      id,
+      dto,
+    );
+  }
+
+  // ===========================================================================
+  // CARETAKER READ MODEL
+  // ===========================================================================
+
+  @Get(
+    'mobile/caretaker/contracts',
+  )
+  @Roles(
+    Role.CARETAKER,
+  )
+  caretakerContracts(
+    @Req()
+    req: AuthReq,
+  ) {
+    return this.contracts.listCaretakerContracts(
+      req.user.id,
+    );
+  }
+
+  @Get(
+    'mobile/caretaker/contracts/:id',
+  )
+  @Roles(
+    Role.CARETAKER,
+  )
+  caretakerContract(
+    @Req()
+    req: AuthReq,
+
+    @Param('id')
+    id: string,
+  ) {
+    return this.contracts.getCaretakerContract(
+      req.user.id,
+      id,
+    );
+  }
+
+  // ===========================================================================
+  // STAFF
+  // ===========================================================================
+
+  @Get(
+    'staff/contracts/pending',
+  )
+  @Roles(
+    Role.MANAGER,
+    Role.ADMIN,
+    Role.SUPER_ADMIN,
+  )
+  pending() {
+    return this.contracts.listPending();
+  }
+
+  @Get(
+    'staff/contracts/relief-needed',
+  )
+  @Roles(
+    Role.MANAGER,
+    Role.ADMIN,
+    Role.SUPER_ADMIN,
+  )
+  reliefNeeded() {
+    return this.contracts.listReliefNeeded();
+  }
+
+  @Get(
+    'staff/contracts/amendments',
+  )
+  @Roles(
+    Role.MANAGER,
+    Role.ADMIN,
+    Role.SUPER_ADMIN,
+  )
+  amendments() {
+    return this.contracts.listPendingAmendments();
+  }
+
+  @Post(
+    'staff/contracts/amendments/:id/approve',
+  )
+  @Roles(
+    Role.MANAGER,
+    Role.ADMIN,
+    Role.SUPER_ADMIN,
+  )
+  approveAmendment(
+    @Req()
+    req: AuthReq,
+
+    @Param('id')
+    id: string,
+
+    @Body()
+    dto: ReviewContractDto,
+  ) {
+    return this.contracts.approveAmendment(
+      id,
+      req.user.id,
+      dto,
     );
   }
 
   @Post(
-    ':contractId/sessions/:contractSessionId/request-relief',
+    'staff/contracts/amendments/:id/reject',
   )
-  requestRelief(
+  @Roles(
+    Role.MANAGER,
+    Role.ADMIN,
+    Role.SUPER_ADMIN,
+  )
+  rejectAmendment(
     @Req()
-    req: AuthenticatedRequest,
-    @Param('contractId')
-    contractId: string,
-    @Param('contractSessionId')
-    contractSessionId: string,
+    req: AuthReq,
+
+    @Param('id')
+    id: string,
+
     @Body()
-    dto: RequestReliefDto,
+    dto: ReviewContractDto,
   ) {
-    return this.service.requestRelief(
+    return this.contracts.rejectAmendment(
+      id,
       req.user.id,
-      req.user.role,
-      contractId,
-      contractSessionId,
+      dto,
+    );
+  }
+
+  @Post(
+    'staff/contracts/:id/approve',
+  )
+  @Roles(
+    Role.MANAGER,
+    Role.ADMIN,
+    Role.SUPER_ADMIN,
+  )
+  approve(
+    @Req()
+    req: AuthReq,
+
+    @Param('id')
+    id: string,
+
+    @Body()
+    dto: ReviewContractDto,
+  ) {
+    return this.contracts.approve(
+      id,
+      req.user.id,
+      dto,
+    );
+  }
+
+  @Post(
+    'staff/contracts/:id/reject',
+  )
+  @Roles(
+    Role.MANAGER,
+    Role.ADMIN,
+    Role.SUPER_ADMIN,
+  )
+  reject(
+    @Req()
+    req: AuthReq,
+
+    @Param('id')
+    id: string,
+
+    @Body()
+    dto: ReviewContractDto,
+  ) {
+    return this.contracts.reject(
+      id,
+      req.user.id,
       dto,
     );
   }

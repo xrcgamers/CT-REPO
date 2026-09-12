@@ -1,3 +1,4 @@
+import { typography as careTypography } from '@/design/typography';
 import {
   useMemo,
   useState,
@@ -32,9 +33,7 @@ import {
   ApiError,
 } from '@/lib/api';
 
-import {
-  theme,
-} from '@/lib/theme';
+import { mobileTheme as theme } from '@/design';
 
 function firstParam(
   value:
@@ -74,7 +73,7 @@ function errorMessage(
   return 'We could not activate your account. Please try again.';
 }
 
-export default function ActivateCaretakerScreen() {
+export default function ActivateCareTakerScreen() {
   const params =
     useLocalSearchParams<{
       activationId?: string;
@@ -308,7 +307,7 @@ export default function ActivateCaretakerScreen() {
               style={styles.title}
             >
               Activate your
-              Caretaker account
+              CareTaker account
             </Text>
 
             <Text
@@ -318,7 +317,7 @@ export default function ActivateCaretakerScreen() {
             >
               Use the activation
               details sent by
-              Caretake, then create
+              CareTake, then create
               your private password.
             </Text>
           </View>
@@ -508,8 +507,7 @@ export default function ActivateCaretakerScreen() {
               {submitting ? (
                 <ActivityIndicator
                   color={
-                    theme.colors
-                      .midnight
+                    theme.colors.background
                   }
                 />
               ) : (
@@ -545,7 +543,7 @@ export default function ActivateCaretakerScreen() {
                 Check that you are
                 using the latest
                 activation details
-                sent by Caretake.
+                sent by CareTake.
                 Activation details
                 may expire or become
                 invalid after use.
@@ -601,7 +599,7 @@ function Field({
       <TextInput
         {...props}
         placeholderTextColor={
-          theme.colors.muted
+          theme.colors.textSecondary
         }
         style={[
           styles.input,
@@ -641,7 +639,7 @@ const styles =
     safe: {
       flex: 1,
       backgroundColor:
-        theme.colors.midnight,
+        theme.colors.background,
     },
 
     content: {
@@ -663,11 +661,10 @@ const styles =
     },
 
     backText: {
+    ...careTypography.body,
       color:
         theme.colors
           .primaryLight,
-      fontSize: 15,
-      fontWeight: '700',
     },
 
     header: {
@@ -676,29 +673,23 @@ const styles =
     },
 
     eyebrow: {
+    ...careTypography.label,
       color:
         theme.colors.primary,
-      fontSize: 12,
-      fontWeight: '800',
-      letterSpacing: 1.4,
     },
 
     title: {
+    ...careTypography.headline,
       marginTop: 9,
       color:
-        theme.colors.white,
-      fontSize: 34,
-      lineHeight: 41,
-      fontWeight: '800',
-      letterSpacing: -1,
+        theme.colors.surface,
     },
 
     subtitle: {
+    ...careTypography.headline,
       marginTop: 12,
       color:
-        theme.colors.muted,
-      fontSize: 15,
-      lineHeight: 23,
+        theme.colors.textSecondary,
     },
 
     errorBanner: {
@@ -707,16 +698,15 @@ const styles =
       borderRadius: 14,
       borderWidth: 1,
       borderColor:
-        theme.colors.error,
+        theme.colors.danger,
       backgroundColor:
-        theme.colors.card,
+        theme.colors.surface,
     },
 
     errorBannerText: {
+    ...careTypography.body,
       color:
-        theme.colors.error,
-      fontSize: 14,
-      lineHeight: 20,
+        theme.colors.danger,
     },
 
     form: {
@@ -728,43 +718,40 @@ const styles =
     },
 
     label: {
+    ...careTypography.label,
       color:
-        theme.colors.white,
-      fontSize: 14,
-      fontWeight: '700',
+        theme.colors.surface,
     },
 
     input: {
+    ...careTypography.body,
       minHeight: 52,
       borderRadius: 14,
       borderWidth: 1,
       borderColor:
         theme.colors.border,
       backgroundColor:
-        theme.colors.card,
+        theme.colors.surface,
       paddingHorizontal: 15,
       color:
-        theme.colors.white,
-      fontSize: 16,
+        theme.colors.surface,
     },
 
     inputError: {
       borderColor:
-        theme.colors.error,
+        theme.colors.danger,
     },
 
     fieldError: {
+    ...careTypography.body,
       color:
-        theme.colors.error,
-      fontSize: 12,
-      lineHeight: 17,
+        theme.colors.danger,
     },
 
     hint: {
+    ...careTypography.caption,
       color:
-        theme.colors.muted,
-      fontSize: 12,
-      lineHeight: 17,
+        theme.colors.textSecondary,
     },
 
     showPasswordRow: {
@@ -786,7 +773,7 @@ const styles =
       borderColor:
         theme.colors.border,
       backgroundColor:
-        theme.colors.card,
+        theme.colors.surface,
     },
 
     checkboxChecked: {
@@ -797,17 +784,16 @@ const styles =
     },
 
     checkmark: {
+    ...careTypography.body,
       color:
-        theme.colors.midnight,
-      fontSize: 14,
-      fontWeight: '900',
+        theme.colors.background,
     },
 
     showPasswordText: {
+    ...careTypography.body,
       color:
         theme.colors
           .textSecondary,
-      fontSize: 14,
     },
 
     activateButton: {
@@ -831,10 +817,9 @@ const styles =
     },
 
     activateText: {
+    ...careTypography.body,
       color:
-        theme.colors.midnight,
-      fontSize: 16,
-      fontWeight: '800',
+        theme.colors.background,
     },
 
     helpCard: {
@@ -845,21 +830,19 @@ const styles =
       borderColor:
         theme.colors.divider,
       backgroundColor:
-        theme.colors.card,
+        theme.colors.surface,
     },
 
     helpTitle: {
+    ...careTypography.headline,
       color:
-        theme.colors.white,
-      fontSize: 14,
-      fontWeight: '700',
+        theme.colors.surface,
     },
 
     helpBody: {
+    ...careTypography.body,
       marginTop: 6,
       color:
-        theme.colors.muted,
-      fontSize: 13,
-      lineHeight: 20,
+        theme.colors.textSecondary,
     },
   });

@@ -1,12 +1,12 @@
 import {
   BadRequestException,
-  ForbiddenException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
 import {
-  AssignmentStatus,
-  CaretakerStatus,
+  BookingStatus,
+  ContractAmendmentStatus,
+  ContractAmendmentType,
   ContractDuration,
   ContractFailureReason,
   ContractFrequency,
@@ -16,155 +16,136 @@ import {
   PriceCalculationType,
   PricingPolicyStatus,
   Prisma,
-  Role,
-  SessionStatus,
-  UserStatus,
 } from '@prisma/client';
-import {
-  randomBytes,
-} from 'crypto';
+import { randomBytes } from 'crypto';
 
+import { PrismaService } from '../../database/prisma.service';
+
+import { ActivityPolicyService } from '../activities/activity-policy.service';
 import {
-  PrismaService,
-} from '../../database/prisma.service';
-import {
-  CancelContractSessionDto,
-} from './dto/cancel-contract-session.dto';
-import {
-  CreateContractDto,
-} from './dto/create-contract.dto';
-import {
-  RequestContractTimeChangeDto,
-} from './dto/request-contract-time-change.dto';
-import {
-  RequestReliefDto,
-} from './dto/request-relief.dto';
+  parseContractPricingRules,
+} from '../pricing/pricing.service';
+
 import {
   CONTRACT_SESSION_ROLLING_DAYS,
-  CONTRACT_TERMS_VERSION,
-  UGANDA_UTC_OFFSET_HOURS,
 } from './contract.constants';
 
-const DAY_INDEX:
-  Record<
-    DayOfWeek,
-    number
-  > = {
-    [DayOfWeek.SUNDAY]: 0,
-    [DayOfWeek.MONDAY]: 1,
-    [DayOfWeek.TUESDAY]: 2,
-    [DayOfWeek.WEDNESDAY]: 3,
-    [DayOfWeek.THURSDAY]: 4,
-    [DayOfWeek.FRIDAY]: 5,
-    [DayOfWeek.SATURDAY]: 6,
-  };
+import {
+  contractSessionClientControls,
+} from './contract-session-policy';
+
+import {
+  ContractAutomationQueueService,
+} from './contract-automation.queue.service';
+
+import { CreateContractRequestDto } from './dto/create-contract-request.dto';
+import { RequestContractAmendmentDto } from './dto/request-contract-amendment.dto';
+import { ReviewContractDto } from './dto/review-contract.dto';
+import { UpdateContractRequestDto } from './dto/update-contract-request.dto';
+
+const DAY_INDEX: Record<DayOfWeek, number> = {
+  [DayOfWeek.SUNDAY]: 0,
+  [DayOfWeek.MONDAY]: 1,
+  [DayOfWeek.TUESDAY]: 2,
+  [DayOfWeek.WEDNESDAY]: 3,
+  [DayOfWeek.THURSDAY]: 4,
+  [DayOfWeek.FRIDAY]: 5,
+  [DayOfWeek.SATURDAY]: 6,
+};
+
+/*
+ * MVP1 contract schedules are Uganda-local wall-clock schedules.
+ *
+ * PostgreSQL DateTime values remain UTC instants.
+ *
+ * Example:
+ *
+ * Contract schedule: 08:00 Uganda
+ * Stored instant:    05:00 UTC
+ *
+ * serviceDate remains a UTC-midnight DATE KEY representing
+ * the corresponding Uganda calendar date.
+ */
+const UGANDA_UTC_OFFSET_HOURS = 3;
+
+const UGANDA_UTC_OFFSET_MS =
+  UGANDA_UTC_OFFSET_HOURS *
+  60 *
+  60 *
+  1000;
+
+type ContractScheduleInput = {
+  dayOfWeek: DayOfWeek;
+  startTime: string;
+  durationMinutes: number;
+  active?: boolean;
+};
 
 @Injectable()
 export class ContractService {
   constructor(
-    private readonly prisma:
-      PrismaService,
+    private readonly prisma: PrismaService,
+    private readonly activityPolicy: ActivityPolicyService,
+    private readonly contractAutomationQueue:
+  ContractAutomationQueueService,
   ) {}
 
-  async createContract(
-    userId: string,
-    role: Role,
-    dto: CreateContractDto,
+  // ===========================================================================
+  // CLIENT CONTRACT REQUEST
+  // ===========================================================================
+
+  async createClientRequest(
+    clientId: string,
+    dto: CreateContractRequestDto,
   ) {
-    if (
-      role !== Role.CLIENT
-    ) {
-      throw new ForbiddenException(
-        'Only clients can create contracts',
-      );
-    }
-
-    const client =
-      await this.prisma.user.findUnique({
-        where: {
-          id:
-            userId,
-        },
-        select: {
-          id: true,
-          status: true,
-          phone: true,
-          phoneVerified: true,
-          clientProfile: {
-            select: {
-              id: true,
-            },
-          },
-        },
-      });
-
-    if (
-      !client ||
-      client.status !==
-        UserStatus.ACTIVE ||
-      !client.clientProfile
-    ) {
-      throw new BadRequestException(
-        'An active client profile is required',
-      );
-    }
-
-    if (
-      !client.phone ||
-      !client.phoneVerified
-    ) {
-      throw new BadRequestException(
-        'Verify your phone number before creating a contract',
-      );
-    }
-
-    const expectedDays =
-      dto.frequency ===
-      ContractFrequency.THREE_DAYS_WEEK
+    const requiredDays =
+      dto.frequency === ContractFrequency.THREE_DAYS_WEEK
         ? 3
         : 5;
 
-    if (
-      dto.scheduleDays.length !==
-      expectedDays
-    ) {
-      throw new BadRequestException(
-        `${dto.frequency} requires exactly ${expectedDays} recurring weekdays`,
-      );
+    if (dto.scheduleDays.length !== requiredDays) {
+      throw new BadRequestException({
+        code: 'CONTRACT_DAY_COUNT_INVALID',
+        message: `Choose exactly ${requiredDays} care days for this contract.`,
+      });
+    }
+
+    const uniqueDays = new Set(
+      dto.scheduleDays.map(
+        (value) => value.dayOfWeek,
+      ),
+    );
+
+    if (uniqueDays.size !== requiredDays) {
+      throw new BadRequestException({
+        code: 'CONTRACT_DAYS_DUPLICATED',
+        message:
+          'Choose each care day only once.',
+      });
     }
 
     const startDate =
-      this.startOfUgandaDate(
-        new Date(
-          dto.startDate,
-        ),
-      );
-
-    if (
-      Number.isNaN(
-        startDate.getTime(),
-      )
-    ) {
-      throw new BadRequestException(
-        'Invalid contract start date',
-      );
-    }
-
-    const durationMonths =
-      this.durationMonths(
-        dto.duration,
-      );
-
-    const endExclusive =
-      this.addMonthsClamped(
-        startDate,
-        durationMonths,
+      this.dateOnly(
+        dto.startDate,
       );
 
     const endDate =
-      new Date(
-        endExclusive.getTime() -
-          1,
+      this.dateOnly(
+        dto.endDate,
+      );
+
+    if (endDate <= startDate) {
+      throw new BadRequestException({
+        code: 'CONTRACT_DATE_RANGE_INVALID',
+        message:
+          'Choose an end date after the contract start date.',
+      });
+    }
+
+    const duration =
+      this.contractDuration(
+        startDate,
+        endDate,
       );
 
     const location =
@@ -173,7 +154,7 @@ export class ContractService {
           id:
             dto.serviceLocationId,
           ownerId:
-            userId,
+            clientId,
         },
         select: {
           id: true,
@@ -181,561 +162,465 @@ export class ContractService {
       });
 
     if (!location) {
-      throw new NotFoundException(
-        'Service location not found',
-      );
+      throw new BadRequestException({
+        code: 'LOCATION_NOT_AVAILABLE',
+        message:
+          'This care location is not available for your account. Please confirm the location again.',
+      });
     }
 
-    let primaryCaretakerId:
-      string | undefined;
+    const requestedActivities = [
+      ...new Set(
+        dto.activityNames
+          .map(
+            (value) =>
+              value.trim(),
+          )
+          .filter(Boolean),
+      ),
+    ];
+
+    const activities =
+      await this.activityPolicy.validateBookingActivities(
+        dto.serviceType,
+        requestedActivities,
+      );
+
+    if (!activities.length) {
+      throw new BadRequestException({
+        code: 'ACTIVITIES_REQUIRED',
+        message:
+          'Please select at least one care activity before continuing.',
+      });
+    }
+
+    const pricingPolicy =
+      await this.prisma.pricingPolicy.findFirst({
+        where: {
+          status:
+            PricingPolicyStatus.ACTIVE,
+        },
+        orderBy: {
+          version: 'desc',
+        },
+      });
+
+    if (!pricingPolicy) {
+      throw new BadRequestException({
+        code:
+          'CONTRACT_PRICING_NOT_AVAILABLE',
+        message:
+          'Contract pricing is temporarily unavailable. Please try again later.',
+      });
+    }
+
+    // -------------------------------------------------------------------------
+    // Admin-controlled contract offerings
+    // -------------------------------------------------------------------------
+
+    const contractPricingRules =
+      parseContractPricingRules(
+        pricingPolicy.contractPricingRules,
+      );
 
     if (
-      dto.primaryCaretakerId
+      !contractPricingRules.durations[
+        duration
+      ]
     ) {
-      const caretaker =
-        await this.prisma.caretakerProfile.findFirst({
-          where: {
-            id:
-              dto.primaryCaretakerId,
-            operationalStatus:
-              CaretakerStatus.ACTIVE,
-            user: {
-              status:
-                UserStatus.ACTIVE,
-              deletedAt:
-                null,
-            },
-            services: {
-              some: {
-                serviceType:
-                  dto.serviceType,
-                active:
-                  true,
-              },
-            },
-          },
-          select: {
-            id: true,
-          },
-        });
-
-      if (!caretaker) {
-        throw new BadRequestException(
-          'Selected caretaker is not eligible for this service',
-        );
-      }
-
-      const workedTogether =
-        await this.prisma.session.findFirst({
-          where: {
-            clientId:
-              userId,
-            caretakerId:
-              caretaker.id,
-            status: {
-              in: [
-                SessionStatus.COMPLETED,
-                SessionStatus.COMPLETED_AUTO,
-              ],
-            },
-          },
-          select: {
-            id: true,
-          },
-        });
-
-      if (!workedTogether) {
-        throw new BadRequestException(
-          'A primary contract caretaker must be someone you have previously completed a session with',
-        );
-      }
-
-      primaryCaretakerId =
-        caretaker.id;
+      throw new BadRequestException({
+        code:
+          'CONTRACT_OPTION_NOT_AVAILABLE',
+        message:
+          'The selected contract duration is not currently available.',
+      });
     }
-
-    const policy =
-      await this.getActivePricingPolicy();
 
     if (
-      dto.dailyDurationMinutes <
-      policy.contractMinimumDailyMinutes
+      !contractPricingRules.frequencies[
+        dto.frequency
+      ]
     ) {
-      throw new BadRequestException(
-        `Contract care requires at least ${policy.contractMinimumDailyMinutes} minutes per service day`,
-      );
+      throw new BadRequestException({
+        code:
+          'CONTRACT_OPTION_NOT_AVAILABLE',
+        message:
+          'The selected contract frequency is not currently available.',
+      });
     }
 
-    const serviceDates =
-      this.calculateServiceDates(
-        startDate,
-        endExclusive,
+    // -------------------------------------------------------------------------
+    // Validate recurring care windows
+    // -------------------------------------------------------------------------
+
+    const normalizedDays:
+      ContractScheduleInput[] =
         dto.scheduleDays.map(
-          (day) =>
-            day.dayOfWeek,
-        ),
-      );
+          (day) => {
+            const startMinutes =
+              this.minutes(
+                day.startTime,
+              );
 
-    if (
-      serviceDates.length ===
-      0
-    ) {
-      throw new BadRequestException(
-        'Contract schedule does not produce any service dates',
-      );
-    }
+            const endMinutes =
+              this.minutes(
+                day.endTime,
+              );
+
+            if (
+              endMinutes <=
+              startMinutes
+            ) {
+              throw new BadRequestException({
+                code:
+                  'CONTRACT_DAILY_TIME_INVALID',
+                message:
+                  `Choose an end time after the start time for ${this.friendlyDay(
+                    day.dayOfWeek,
+                  )}.`,
+              });
+            }
+
+            const durationMinutes =
+              endMinutes -
+              startMinutes;
+
+            if (
+              durationMinutes >
+              9 * 60
+            ) {
+              throw new BadRequestException({
+                code:
+                  'DURATION_OUT_OF_RANGE',
+                message:
+                  'Each contract care day can be no longer than 9 hours in MVP1.',
+              });
+            }
+
+            if (
+              durationMinutes <
+              pricingPolicy.contractMinimumDailyMinutes
+            ) {
+              throw new BadRequestException({
+                code:
+                  'CONTRACT_DAILY_DURATION_TOO_SHORT',
+                message:
+                  `Contract care requires at least ${pricingPolicy.contractMinimumDailyMinutes} minutes per service day.`,
+              });
+            }
+
+            return {
+              dayOfWeek:
+                day.dayOfWeek,
+              startTime:
+                day.startTime,
+              durationMinutes,
+              active: true,
+            };
+          },
+        );
+
+    // -------------------------------------------------------------------------
+    // Weekly rate
+    // -------------------------------------------------------------------------
 
     const weeklyRate =
       dto.frequency ===
       ContractFrequency.THREE_DAYS_WEEK
-        ? policy.threeDayWeeklyRate
-        : policy.fiveDayWeeklyRate;
+        ? pricingPolicy.threeDayWeeklyRate
+        : pricingPolicy.fiveDayWeeklyRate;
+
+    if (
+      !weeklyRate ||
+      weeklyRate <= 0
+    ) {
+      throw new BadRequestException({
+        code:
+          'CONTRACT_PRICING_NOT_AVAILABLE',
+        message:
+          'Contract pricing is not configured for this weekly schedule yet.',
+      });
+    }
+
+    // -------------------------------------------------------------------------
+    // Calculate fixed contract price from actual service occurrences
+    // -------------------------------------------------------------------------
+
+    const projectedSessions =
+      this.expandSessions(
+        startDate,
+        endDate,
+        normalizedDays.map(
+          (day, index) => ({
+            id:
+              `projection-${index}`,
+            dayOfWeek:
+              day.dayOfWeek,
+            startTime:
+              day.startTime,
+            durationMinutes:
+              day.durationMinutes,
+          }),
+        ),
+      );
+
+    if (
+      !projectedSessions.length
+    ) {
+      throw new BadRequestException({
+        code:
+          'CONTRACT_SCHEDULE_EMPTY',
+        message:
+          'The selected contract schedule does not produce any care dates.',
+      });
+    }
+
+    const serviceDateCount =
+      projectedSessions.length;
 
     const totalPrice =
       Math.round(
         (
           weeklyRate *
-          serviceDates.length
+          serviceDateCount
         ) /
-          expectedDays,
+          requiredDays,
       );
 
     const publicCode =
-      this.generateCode(
-        'CT',
-      );
+      `CTR-${randomBytes(4)
+        .toString('hex')
+        .toUpperCase()}`;
 
-    const result =
+    const contract =
       await this.prisma.$transaction(
         async (tx) => {
-          const snapshot =
+          const pricingSnapshot =
             await tx.pricingSnapshot.create({
               data: {
                 pricingPolicyId:
-                  policy.id,
+                  pricingPolicy.id,
+
                 calculationType:
                   PriceCalculationType.CONTRACT,
+
                 currency:
-                  policy.currency,
+                  pricingPolicy.currency,
+
                 baseAmount:
                   totalPrice,
-                adjustmentsAmount:
-                  0,
+
                 finalAmount:
                   totalPrice,
-                durationMinutes:
-                  dto.dailyDurationMinutes,
+
                 calculationDetails: {
-                  policyVersion:
-                    policy.version,
+                  pricingKind:
+                    'CONTRACT_FIXED',
+
+                  pricingPolicyVersion:
+                    pricingPolicy.version,
+
                   weeklyRate,
+
                   frequency:
                     dto.frequency,
+
+                  duration,
+
                   recurringDays:
-                    dto.scheduleDays.map(
+                    normalizedDays.map(
                       (day) =>
                         day.dayOfWeek,
                     ),
-                  serviceDateCount:
-                    serviceDates.length,
+
+                  serviceDateCount,
+
+                  expectedDaysPerWeek:
+                    requiredDays,
+
                   pricingMethod:
                     'WEEKLY_RATE_PRORATED_BY_ACTUAL_SERVICE_DATES',
-                },
+
+                  scheduleTimezone:
+                    'Africa/Kampala',
+                } as Prisma.InputJsonValue,
               },
             });
 
-          const contract =
-            await tx.contract.create({
-              data: {
-                publicCode,
-                clientId:
-                  userId,
-                serviceType:
-                  dto.serviceType,
-                primaryCaretakerId,
-                duration:
-                  dto.duration,
-                frequency:
-                  dto.frequency,
-                startDate,
-                endDate,
-                dailyDurationMinutes:
-                  dto.dailyDurationMinutes,
-                serviceLocationId:
-                  dto.serviceLocationId,
-                specialInstructions:
-                  dto.specialInstructions?.trim(),
-                status:
-                  ContractStatus.DRAFT,
-                pricingSnapshotId:
-                  snapshot.id,
-                termsVersion:
-                  CONTRACT_TERMS_VERSION,
-                createdById:
-                  userId,
-                scheduleDays: {
-                  create:
-                    dto.scheduleDays.map(
-                      (day) => ({
-                        dayOfWeek:
-                          day.dayOfWeek,
-                        startTime:
-                          day.startTime,
-                        durationMinutes:
-                          dto.dailyDurationMinutes,
-                        active:
-                          true,
-                      }),
-                    ),
-                },
-              },
-              include: {
-                scheduleDays:
-                  true,
-                pricingSnapshot:
-                  true,
-                primaryCaretaker: {
-                  select: {
-                    id: true,
-                    publicCode: true,
-                    user: {
-                      select: {
-                        firstName: true,
-                        lastName: true,
-                        profilePhoto: true,
-                      },
-                    },
-                  },
-                },
-              },
-            });
+          return tx.contract.create({
+            data: {
+              publicCode,
 
-          return contract;
+              clientId,
+
+              createdById:
+                clientId,
+
+              serviceType:
+                dto.serviceType,
+
+              duration,
+
+              frequency:
+                dto.frequency,
+
+              startDate,
+
+              endDate,
+
+              dailyDurationMinutes:
+                Math.max(
+                  ...normalizedDays.map(
+                    (value) =>
+                      value.durationMinutes,
+                  ),
+                ),
+
+              serviceLocationId:
+                dto.serviceLocationId,
+
+              recipientName:
+                dto.recipientName.trim(),
+
+              activityNames:
+                activities.map(
+                  (value) =>
+                    value.title,
+                ),
+
+              sameCaretakerPreferred:
+                dto.sameCaretakerPreferred !==
+                false,
+
+              specialInstructions:
+                dto.notes?.trim() ||
+                null,
+
+              status:
+  ContractStatus.PENDING_STAFF_APPROVAL,
+
+clientAcceptedAt:
+  new Date(),
+
+pricingSnapshotId:
+  pricingSnapshot.id,
+
+termsVersion:
+  'MVP1',
+
+              scheduleDays: {
+                create:
+                  normalizedDays.map(
+                    (day) => ({
+                      dayOfWeek:
+                        day.dayOfWeek,
+
+                      startTime:
+                        day.startTime,
+
+                      durationMinutes:
+                        day.durationMinutes,
+
+                      active:
+                        true,
+                    }),
+                  ),
+              },
+            },
+
+            include: {
+              scheduleDays: true,
+              pricingSnapshot: true,
+            },
+          });
         },
       );
 
     return {
       success: true,
       message:
-        'Contract draft created. Review and accept the terms to continue.',
+        'Your contract request was submitted for review.',
       data:
-        result,
+        contract,
     };
   }
 
-  async clientAcceptContract(
-    userId: string,
-    role: Role,
-    contractId: string,
-    ipAddress?: string,
-    userAgent?: string,
-  ) {
-    if (
-      role !== Role.CLIENT
-    ) {
-      throw new ForbiddenException(
-        'Only the client can accept contract terms',
-      );
-    }
+  // ===========================================================================
+  // CLIENT CONTRACT DETAIL
+  // ===========================================================================
 
+  async getClientContract(
+    clientId: string,
+    contractId: string,
+  ) {
     const contract =
       await this.prisma.contract.findFirst({
         where: {
           id:
             contractId,
-          clientId:
-            userId,
+          clientId,
         },
-      });
 
-    if (!contract) {
-      throw new NotFoundException(
-        'Contract not found',
-      );
-    }
-
-    if (
-      contract.status !==
-        ContractStatus.DRAFT &&
-      contract.status !==
-        ContractStatus.PENDING_CLIENT_ACCEPTANCE
-    ) {
-      throw new BadRequestException(
-        `Contract cannot be accepted from ${contract.status}`,
-      );
-    }
-
-    const now =
-      new Date();
-
-    const updated =
-      await this.prisma.contract.update({
-        where: {
-          id:
-            contract.id,
-        },
-        data: {
-          clientAcceptedAt:
-            now,
-          clientAcceptedIp:
-            ipAddress,
-          clientAcceptedDevice:
-            userAgent?.slice(
-              0,
-              1000,
-            ),
-          status:
-            ContractStatus.PENDING_CT_CONFIRMATION,
-        },
-      });
-
-    return {
-      success: true,
-      message:
-        contract.primaryCaretakerId
-          ? 'Contract accepted. Waiting for caretaker confirmation.'
-          : 'Contract accepted. Waiting for Caretake to match a primary caretaker.',
-      data:
-        updated,
-    };
-  }
-
-  async caretakerAcceptContract(
-    userId: string,
-    role: Role,
-    contractId: string,
-  ) {
-    if (
-      role !==
-      Role.CARETAKER
-    ) {
-      throw new ForbiddenException(
-        'Only the selected caretaker can confirm this contract',
-      );
-    }
-
-    const caretaker =
-      await this.getCaretaker(
-        userId,
-      );
-
-    const contract =
-      await this.prisma.contract.findUnique({
-        where: {
-          id:
-            contractId,
-        },
         include: {
-          scheduleDays:
-            true,
-          pricingSnapshot:
-            true,
-        },
-      });
-
-    if (!contract) {
-      throw new NotFoundException(
-        'Contract not found',
-      );
-    }
-
-    if (
-      contract.primaryCaretakerId !==
-      caretaker.id
-    ) {
-      throw new ForbiddenException(
-        'You are not the selected primary caretaker for this contract',
-      );
-    }
-
-    if (
-      contract.status !==
-      ContractStatus.PENDING_CT_CONFIRMATION
-    ) {
-      throw new BadRequestException(
-        `Contract cannot be confirmed from ${contract.status}`,
-      );
-    }
-
-    if (
-      !contract.clientAcceptedAt
-    ) {
-      throw new BadRequestException(
-        'The client must accept the contract before caretaker confirmation',
-      );
-    }
-
-    await this.assertCaretakerScheduleAvailable(
-      caretaker.id,
-      contract.scheduleDays,
-      contract.startDate,
-      contract.endDate,
-    );
-
-    const now =
-      new Date();
-
-    await this.prisma.contract.update({
-      where: {
-        id:
-          contract.id,
-      },
-      data: {
-        caretakerAcceptedAt:
-          now,
-        activatedAt:
-          now,
-        status:
-          ContractStatus.ACTIVE,
-      },
-    });
-
-    await this.createBillingPeriods(
-      contract.id,
-    );
-
-    await this.generateRollingSessions(
-      contract.id,
-    );
-
-    return this.getContract(
-      userId,
-      role,
-      contract.id,
-    );
-  }
-
-  async listMyContracts(
-    userId: string,
-    role: Role,
-  ) {
-    let where:
-      Prisma.ContractWhereInput;
-
-    if (
-      role === Role.CLIENT
-    ) {
-      where = {
-        clientId:
-          userId,
-      };
-    } else if (
-      role ===
-      Role.CARETAKER
-    ) {
-      const caretaker =
-        await this.getCaretaker(
-          userId,
-        );
-
-      where = {
-        primaryCaretakerId:
-          caretaker.id,
-      };
-    } else {
-      throw new ForbiddenException();
-    }
-
-    const rows =
-      await this.prisma.contract.findMany({
-        where,
-        include: {
-          pricingSnapshot:
-            true,
-          scheduleDays:
-            true,
-          primaryCaretaker: {
-            select: {
-              id: true,
-              publicCode: true,
-              user: {
-                select: {
-                  firstName: true,
-                  lastName: true,
-                  profilePhoto: true,
-                },
-              },
-            },
-          },
-          sessions: {
-            where: {
-              serviceDate: {
-                gte:
-                  new Date(),
-              },
-            },
-            orderBy: {
-              serviceDate:
-                'asc',
-            },
-            take: 10,
-          },
-        },
-        orderBy: {
-          createdAt:
-            'desc',
-        },
-      });
-
-    return {
-      success: true,
-      data: rows,
-    };
-  }
-
-  async getContract(
-    userId: string,
-    role: Role,
-    contractId: string,
-  ) {
-    await this.assertContractAccess(
-      userId,
-      role,
-      contractId,
-    );
-
-    const contract =
-      await this.prisma.contract.findUnique({
-        where: {
-          id:
-            contractId,
-        },
-        include: {
-          pricingSnapshot:
-            true,
           scheduleDays: {
-            orderBy: {
-              dayOfWeek:
-                'asc',
+            where: {
+              active: true,
             },
           },
-          primaryCaretaker: {
-            select: {
-              id: true,
-              publicCode: true,
-              user: {
-                select: {
-                  firstName: true,
-                  lastName: true,
-                  profilePhoto: true,
-                },
-              },
-            },
-          },
+
+          pricingSnapshot:
+            true,
+
           serviceLocation:
             true,
+
+          primaryCaretaker: {
+            select: {
+              id: true,
+              publicCode: true,
+
+              user: {
+                select: {
+                  firstName: true,
+                  lastName: true,
+                  profilePhoto: true,
+                },
+              },
+            },
+          },
+
           sessions: {
             orderBy: {
-              serviceDate:
+              scheduledStartAt:
                 'asc',
             },
-          },
-          billingPeriods: {
-            orderBy: {
-              periodNumber:
-                'asc',
+
+            include: {
+              assignedCaretaker: {
+                select: {
+                  id: true,
+                  publicCode: true,
+
+                  user: {
+                    select: {
+                      firstName: true,
+                      lastName: true,
+                      profilePhoto: true,
+                    },
+                  },
+                },
+              },
+
+              booking: {
+                select: {
+                  id: true,
+                  publicCode: true,
+                  status: true,
+                },
+              },
             },
           },
+
           amendments: {
             orderBy: {
               createdAt:
@@ -745,384 +630,1280 @@ export class ContractService {
         },
       });
 
-    return {
-      success: true,
-      data:
-        contract,
-    };
-  }
+    if (!contract) {
+      throw new NotFoundException({
+        code:
+          'CONTRACT_NOT_FOUND',
+        message:
+          'We could not find this contract.',
+      });
+    }
 
-  async generateRollingSessionsForParticipant(
-    userId: string,
-    role: Role,
-    contractId: string,
-  ) {
-    await this.assertContractAccess(
-      userId,
-      role,
-      contractId,
-    );
-
-    const result =
-      await this.generateRollingSessions(
-        contractId,
-      );
+    const now =
+      new Date();
 
     return {
       success: true,
-      data:
-        result,
-    };
-  }
 
-  async confirmComing(
-    userId: string,
-    role: Role,
-    contractId: string,
-    contractSessionId:
-      string,
-  ) {
-    if (
-      role !== Role.CLIENT
-    ) {
-      throw new ForbiddenException(
-        'Only the client can confirm a contract service date',
-      );
-    }
-
-    const row =
-      await this.getClientContractSession(
-        userId,
-        contractId,
-        contractSessionId,
-      );
-
-    if (
-      row.status ===
-      ContractSessionStatus.CANCELLED_BY_CLIENT ||
-      row.status ===
-      ContractSessionStatus.COMPLETED
-    ) {
-      throw new BadRequestException(
-        `Session cannot be confirmed from ${row.status}`,
-      );
-    }
-
-    const updated =
-      await this.prisma.contractSession.update({
-        where: {
-          id:
-            row.id,
-        },
-        data: {
-          clientConfirmedComingAt:
-            new Date(),
-          status:
-            ContractSessionStatus.CLIENT_CONFIRMED,
-        },
-      });
-
-    return {
-      success: true,
-      message:
-        'Attendance confirmed for this date',
-      data:
-        updated,
-    };
-  }
-
-  async cancelContractSession(
-    userId: string,
-    role: Role,
-    contractId: string,
-    contractSessionId:
-      string,
-    dto: CancelContractSessionDto,
-  ) {
-    if (
-      role !== Role.CLIENT
-    ) {
-      throw new ForbiddenException(
-        'Only the client can cancel a contract service date',
-      );
-    }
-
-    const row =
-      await this.getClientContractSession(
-        userId,
-        contractId,
-        contractSessionId,
-      );
-
-    if (
-      row.status ===
-        ContractSessionStatus.COMPLETED ||
-      row.status ===
-        ContractSessionStatus.CANCELLED_BY_CLIENT
-    ) {
-      throw new BadRequestException(
-        `Session cannot be cancelled from ${row.status}`,
-      );
-    }
-
-    const updated =
-      await this.prisma.contractSession.update({
-        where: {
-          id:
-            row.id,
-        },
-        data: {
-          status:
-            ContractSessionStatus.CANCELLED_BY_CLIENT,
-          clientCancelledAt:
-            new Date(),
-          clientCancellationReason:
-            dto.reason.trim(),
-          failureReason:
-            ContractFailureReason.CLIENT_CANCELLED,
-        },
-      });
-
-    return {
-      success: true,
-      message:
-        'This calendar date was cancelled. The fixed contract price is unchanged.',
-      data:
-        updated,
-    };
-  }
-
-  async requestTimeChange(
-    userId: string,
-    role: Role,
-    contractId: string,
-    contractSessionId:
-      string,
-    dto: RequestContractTimeChangeDto,
-  ) {
-    if (
-      role !== Role.CLIENT
-    ) {
-      throw new ForbiddenException(
-        'Only the client can request a time change',
-      );
-    }
-
-    const row =
-      await this.getClientContractSession(
-        userId,
-        contractId,
-        contractSessionId,
-      );
-
-    const requestedStartAt =
-      new Date(
-        dto.requestedStartAt,
-      );
-
-    if (
-      Number.isNaN(
-        requestedStartAt.getTime(),
-      )
-    ) {
-      throw new BadRequestException(
-        'Invalid requested time',
-      );
-    }
-
-    if (
-      !this.sameUgandaCalendarDate(
-        row.serviceDate,
-        requestedStartAt,
-      )
-    ) {
-      throw new BadRequestException(
-        'A per-date time change must stay on the same service date',
-      );
-    }
-
-    const updated =
-      await this.prisma.contractSession.update({
-        where: {
-          id:
-            row.id,
-        },
-        data: {
-          timeChangeRequestedAt:
-            new Date(),
-          requestedStartAt,
-          status:
-            ContractSessionStatus.TIME_CHANGE_REQUESTED,
-        },
-      });
-
-    return {
-      success: true,
-      message:
-        'Time change requested. Waiting for caretaker acceptance.',
-      data:
-        updated,
-    };
-  }
-
-  async acceptTimeChange(
-    userId: string,
-    role: Role,
-    contractId: string,
-    contractSessionId:
-      string,
-  ) {
-    if (
-      role !==
-      Role.CARETAKER
-    ) {
-      throw new ForbiddenException(
-        'Only the assigned caretaker can accept a time change',
-      );
-    }
-
-    const caretaker =
-      await this.getCaretaker(
-        userId,
-      );
-
-    const row =
-      await this.prisma.contractSession.findFirst({
-        where: {
-          id:
-            contractSessionId,
-          contractId,
-          assignedCaretakerId:
-            caretaker.id,
-        },
-      });
-
-    if (!row) {
-      throw new NotFoundException(
-        'Contract session not found',
-      );
-    }
-
-    if (
-      row.status !==
-        ContractSessionStatus.TIME_CHANGE_REQUESTED ||
-      !row.requestedStartAt
-    ) {
-      throw new BadRequestException(
-        'There is no pending time change request',
-      );
-    }
-
-    const durationMs =
-      row.scheduledEndAt.getTime() -
-      row.scheduledStartAt.getTime();
-
-    const newEnd =
-      new Date(
-        row.requestedStartAt.getTime() +
-          durationMs,
-      );
-
-    await this.assertNoCaretakerConflict(
-      caretaker.id,
-      row.requestedStartAt,
-      newEnd,
-      row.id,
-    );
-
-    const updated =
-      await this.prisma.contractSession.update({
-        where: {
-          id:
-            row.id,
-        },
-        data: {
-          scheduledStartAt:
-            row.requestedStartAt,
-          scheduledEndAt:
-            newEnd,
-          timeChangeAcceptedAt:
-            new Date(),
-          status:
-            ContractSessionStatus.CONFIRMED,
-        },
-      });
-
-    return {
-      success: true,
-      message:
-        'Time change accepted',
-      data:
-        updated,
-    };
-  }
-
-  async requestRelief(
-    userId: string,
-    role: Role,
-    contractId: string,
-    contractSessionId:
-      string,
-    dto: RequestReliefDto,
-  ) {
-    await this.assertContractAccess(
-      userId,
-      role,
-      contractId,
-    );
-
-    const row =
-      await this.prisma.contractSession.findFirst({
-        where: {
-          id:
-            contractSessionId,
-          contractId,
-        },
-      });
-
-    if (!row) {
-      throw new NotFoundException(
-        'Contract session not found',
-      );
-    }
-
-    if (
-      row.status ===
-        ContractSessionStatus.COMPLETED ||
-      row.status ===
-        ContractSessionStatus.CANCELLED_BY_CLIENT
-    ) {
-      throw new BadRequestException(
-        `Relief cannot be requested from ${row.status}`,
-      );
-    }
-
-    const updated =
-      await this.prisma.contractSession.update({
-        where: {
-          id:
-            row.id,
-        },
-        data: {
-          reliefRequestedAt:
-            new Date(),
-          status:
-            ContractSessionStatus.RELIEF_REQUESTED,
-        },
-      });
-
-    return {
-      success: true,
-      message:
-        'Relief caretaker requested. Caretake matching is required.',
       data: {
-        ...updated,
-        requestReason:
-          dto.reason?.trim() ??
-          null,
+        ...contract,
+
+        sessions:
+          contract.sessions.map(
+            (session) => ({
+              ...session,
+
+              ...contractSessionClientControls(
+                session,
+                now,
+              ),
+            }),
+          ),
       },
     };
   }
+
+  // ===========================================================================
+  // EDIT PENDING CONTRACT
+  // ===========================================================================
+
+  async editPendingRequest(
+    clientId: string,
+    contractId: string,
+    dto: UpdateContractRequestDto,
+  ) {
+    const contract =
+      await this.prisma.contract.findFirst({
+        where: {
+          id:
+            contractId,
+          clientId,
+        },
+
+        include: {
+          scheduleDays: true,
+        },
+      });
+
+    if (!contract) {
+      throw new NotFoundException({
+        code:
+          'CONTRACT_NOT_FOUND',
+        message:
+          'We could not find this contract request.',
+      });
+    }
+
+    if (
+      contract.status !==
+      ContractStatus.PENDING_STAFF_APPROVAL
+    ) {
+      throw new BadRequestException({
+        code:
+          'CONTRACT_EDIT_REQUIRES_REVIEW',
+
+        message:
+          'This active contract cannot be changed directly. Submit a change request for Caretake review.',
+      });
+    }
+
+    const patch =
+      await this.validateContractPatch(
+        clientId,
+        contract,
+        dto,
+      );
+
+    const changed =
+      await this.prisma.$transaction(
+        async (tx) => {
+          if (
+            patch.scheduleDays
+          ) {
+            await tx.contractScheduleDay.deleteMany({
+              where: {
+                contractId,
+              },
+            });
+          }
+
+          return tx.contract.update({
+            where: {
+              id:
+                contractId,
+            },
+
+            data: {
+              ...patch.contractData,
+
+              approvedById:
+                null,
+
+              approvedAt:
+                null,
+
+              approvalNotes:
+                null,
+
+              ...(patch.scheduleDays
+                ? {
+                    scheduleDays: {
+                      create:
+                        patch.scheduleDays,
+                    },
+                  }
+                : {}),
+            },
+
+            include: {
+              scheduleDays: true,
+              pricingSnapshot: true,
+            },
+          });
+        },
+      );
+
+    return {
+      success: true,
+
+      message:
+        'Your contract request was updated and remains waiting for Caretake review.',
+
+      data:
+        changed,
+    };
+  }
+
+  // ===========================================================================
+  // AMENDMENTS
+  // ===========================================================================
+
+  async requestAmendment(
+    clientId: string,
+    contractId: string,
+    dto: RequestContractAmendmentDto,
+  ) {
+    const contract =
+      await this.prisma.contract.findFirst({
+        where: {
+          id:
+            contractId,
+          clientId,
+        },
+
+        include: {
+          scheduleDays: true,
+        },
+      });
+
+    if (!contract) {
+      throw new NotFoundException({
+        code:
+          'CONTRACT_NOT_FOUND',
+        message:
+          'We could not find this contract.',
+      });
+    }
+
+    if (
+      contract.status !==
+      ContractStatus.ACTIVE
+    ) {
+      throw new BadRequestException({
+        code:
+          'CONTRACT_AMENDMENT_NOT_AVAILABLE',
+
+        message:
+          'Changes can only be requested for an active contract.',
+      });
+    }
+
+    const existing =
+      await this.prisma.contractAmendment.findFirst({
+        where: {
+          contractId,
+
+          status:
+            ContractAmendmentStatus.PENDING,
+        },
+      });
+
+    if (existing) {
+      throw new BadRequestException({
+        code:
+          'CONTRACT_AMENDMENT_ALREADY_PENDING',
+
+        message:
+          'A contract change is already waiting for Caretake review.',
+      });
+    }
+
+    const patch =
+      await this.validateContractPatch(
+        clientId,
+        contract,
+        dto,
+      );
+
+    const proposedValues = {
+      ...patch.contractData,
+
+      ...(patch.contractData.startDate
+        ? {
+            startDate:
+              patch.contractData.startDate.toISOString(),
+          }
+        : {}),
+
+      ...(patch.contractData.endDate
+        ? {
+            endDate:
+              patch.contractData.endDate.toISOString(),
+          }
+        : {}),
+
+      scheduleDays:
+        patch.scheduleDays ??
+        undefined,
+    } as Prisma.InputJsonObject;
+
+    const amendment =
+      await this.prisma.contractAmendment.create({
+        data: {
+          contractId,
+
+          requestedById:
+            clientId,
+
+          type:
+            this.amendmentType(
+              dto,
+            ),
+
+          previousValues:
+            this.contractValues(
+              contract,
+            ) as Prisma.InputJsonObject,
+
+          proposedValues,
+
+          reason:
+            dto.reason.trim(),
+        },
+      });
+
+    return {
+      success: true,
+
+      message:
+        'Your contract change was submitted for Caretake review.',
+
+      data:
+        amendment,
+    };
+  }
+
+  async listPendingAmendments() {
+    const rows =
+      await this.prisma.contractAmendment.findMany({
+        where: {
+          status:
+            ContractAmendmentStatus.PENDING,
+        },
+
+        include: {
+          contract: {
+            include: {
+              scheduleDays: true,
+              pricingSnapshot: true,
+            },
+          },
+        },
+
+        orderBy: {
+          createdAt: 'asc',
+        },
+      });
+
+    return {
+      success: true,
+      data:
+        rows,
+    };
+  }
+
+  async approveAmendment(
+    amendmentId: string,
+    staffUserId: string,
+    dto: ReviewContractDto,
+  ) {
+    const amendment =
+      await this.prisma.contractAmendment.findUnique({
+        where: {
+          id:
+            amendmentId,
+        },
+
+        include: {
+          contract: {
+            include: {
+              scheduleDays: true,
+            },
+          },
+        },
+      });
+
+    if (!amendment) {
+      throw new NotFoundException({
+        code:
+          'CONTRACT_AMENDMENT_NOT_FOUND',
+
+        message:
+          'We could not find this contract change request.',
+      });
+    }
+
+    if (
+      amendment.status !==
+      ContractAmendmentStatus.PENDING
+    ) {
+      throw new BadRequestException({
+        code:
+          'CONTRACT_AMENDMENT_REVIEWED',
+
+        message:
+          'This contract change has already been reviewed.',
+      });
+    }
+
+    const proposed =
+      amendment.proposedValues as Record<
+        string,
+        any
+      >;
+
+    /*
+     * Existing operational work inside the next 48 hours
+     * remains protected.
+     */
+    const effectiveFrom =
+      new Date(
+        Date.now() +
+          48 *
+            60 *
+            60 *
+            1000,
+      );
+
+    await this.prisma.$transaction(
+      async (tx) => {
+        await tx.booking.deleteMany({
+          where: {
+            contractId:
+              amendment.contractId,
+
+            status:
+              BookingStatus.SCHEDULED,
+
+            requestedStartAt: {
+              gte:
+                effectiveFrom,
+            },
+          },
+        });
+
+        await tx.contractSession.deleteMany({
+          where: {
+            contractId:
+              amendment.contractId,
+
+            status:
+              ContractSessionStatus.SCHEDULED,
+
+            scheduledStartAt: {
+              gte:
+                effectiveFrom,
+            },
+          },
+        });
+
+        if (
+          Array.isArray(
+            proposed.scheduleDays,
+          )
+        ) {
+          await tx.contractScheduleDay.updateMany({
+            where: {
+              contractId:
+                amendment.contractId,
+            },
+
+            data: {
+              active:
+                false,
+            },
+          });
+
+          for (
+            const day of
+              proposed.scheduleDays
+          ) {
+            await tx.contractScheduleDay.upsert({
+              where: {
+                contractId_dayOfWeek: {
+                  contractId:
+                    amendment.contractId,
+
+                  dayOfWeek:
+                    day.dayOfWeek,
+                },
+              },
+
+              create: {
+                contractId:
+                  amendment.contractId,
+
+                dayOfWeek:
+                  day.dayOfWeek,
+
+                startTime:
+                  day.startTime,
+
+                durationMinutes:
+                  day.durationMinutes,
+
+                active:
+                  true,
+              },
+
+              update: {
+                startTime:
+                  day.startTime,
+
+                durationMinutes:
+                  day.durationMinutes,
+
+                active:
+                  true,
+              },
+            });
+          }
+        }
+
+        const {
+          scheduleDays,
+          ...contractData
+        } =
+          proposed;
+
+        await tx.contract.update({
+          where: {
+            id:
+              amendment.contractId,
+          },
+
+          data:
+            contractData,
+        });
+
+        await tx.contractAmendment.update({
+          where: {
+            id:
+              amendmentId,
+          },
+
+          data: {
+            status:
+              ContractAmendmentStatus.ACCEPTED,
+
+            approvedByStaffId:
+              staffUserId,
+
+            approvedAt:
+              new Date(),
+
+            effectiveFrom,
+          },
+        });
+      },
+    );
+
+    await this.generateRollingSessions(
+      amendment.contractId,
+    );
+
+    return {
+      success: true,
+
+      message:
+        'Contract change approved. Future unlocked care dates were updated.',
+
+      data: {
+        amendmentId,
+        effectiveFrom,
+      },
+    };
+  }
+
+  async rejectAmendment(
+    amendmentId: string,
+    staffUserId: string,
+    dto: ReviewContractDto,
+  ) {
+    if (
+      !dto.notes?.trim()
+    ) {
+      throw new BadRequestException({
+        code:
+          'CONTRACT_AMENDMENT_REJECTION_REASON_REQUIRED',
+
+        message:
+          'Enter a reason before rejecting this contract change.',
+      });
+    }
+
+    const result =
+      await this.prisma.contractAmendment.updateMany({
+        where: {
+          id:
+            amendmentId,
+
+          status:
+            ContractAmendmentStatus.PENDING,
+        },
+
+        data: {
+          status:
+            ContractAmendmentStatus.REJECTED,
+
+          approvedByStaffId:
+            staffUserId,
+
+          rejectedAt:
+            new Date(),
+
+          rejectionReason:
+            dto.notes.trim(),
+        },
+      });
+
+    if (!result.count) {
+      throw new BadRequestException({
+        code:
+          'CONTRACT_AMENDMENT_REVIEWED',
+
+        message:
+          'This contract change has already been reviewed.',
+      });
+    }
+
+    return {
+      success: true,
+      message:
+        'Contract change rejected.',
+    };
+  }
+
+  // ===========================================================================
+  // FULL CONTRACT CANCELLATION
+  // ===========================================================================
+
+  async cancelContract(
+    clientId: string,
+    contractId: string,
+    dto: ReviewContractDto,
+  ) {
+    const reason =
+      dto.notes?.trim();
+
+    if (
+      !reason ||
+      reason.length < 3
+    ) {
+      throw new BadRequestException({
+        code:
+          'CONTRACT_CANCELLATION_REASON_REQUIRED',
+
+        message:
+          'Enter a reason before cancelling this contract.',
+      });
+    }
+
+    const contract =
+      await this.prisma.contract.findFirst({
+        where: {
+          id:
+            contractId,
+          clientId,
+        },
+      });
+
+    if (!contract) {
+      throw new NotFoundException({
+        code:
+          'CONTRACT_NOT_FOUND',
+
+        message:
+          'We could not find this contract.',
+      });
+    }
+
+    const closedContractStatuses:
+      ContractStatus[] = [
+        ContractStatus.CANCELLED,
+        ContractStatus.TERMINATED,
+        ContractStatus.COMPLETED,
+      ];
+
+    if (
+      closedContractStatuses.includes(
+        contract.status,
+      )
+    ) {
+      return {
+        success: true,
+        message:
+          'This contract is already closed.',
+      };
+    }
+
+    const now =
+      new Date();
+
+    const operationsLockAt =
+      new Date(
+        now.getTime() +
+          48 *
+            60 *
+            60 *
+            1000,
+      );
+
+    await this.prisma.$transaction(
+      async (tx) => {
+        await tx.booking.updateMany({
+          where: {
+            contractId,
+
+            status:
+              BookingStatus.SCHEDULED,
+
+            requestedStartAt: {
+              gte:
+                operationsLockAt,
+            },
+          },
+
+          data: {
+            status:
+              BookingStatus.CANCELLED,
+
+            cancelledAt:
+              now,
+
+            cancelledById:
+              clientId,
+
+            cancellationReason:
+              reason,
+          },
+        });
+
+        await tx.contractSession.updateMany({
+          where: {
+            contractId,
+
+            status:
+              ContractSessionStatus.SCHEDULED,
+
+            scheduledStartAt: {
+              gte:
+                operationsLockAt,
+            },
+          },
+
+          data: {
+            status:
+              ContractSessionStatus.CANCELLED_BY_CLIENT,
+
+            clientCancelledAt:
+              now,
+
+            clientCancellationReason:
+              reason,
+
+            failureReason:
+              ContractFailureReason.CLIENT_CANCELLED,
+          },
+        });
+
+        await tx.contract.update({
+          where: {
+            id:
+              contractId,
+          },
+
+          data: {
+            status:
+              ContractStatus.CANCELLED,
+
+            cancelledAt:
+              now,
+
+            cancellationReason:
+              reason,
+          },
+        });
+
+        await tx.contractAmendment.updateMany({
+          where: {
+            contractId,
+
+            status:
+              ContractAmendmentStatus.PENDING,
+          },
+
+          data: {
+            status:
+              ContractAmendmentStatus.CANCELLED,
+          },
+        });
+      },
+    );
+
+    return {
+      success: true,
+
+      message:
+        'Your contract was cancelled. Care already inside the operations window was left for Caretake to resolve safely.',
+    };
+  }
+
+  // ===========================================================================
+  // CLIENT LIST
+  // ===========================================================================
+
+  async listClientContracts(
+    clientId: string,
+  ) {
+    const rows =
+      await this.prisma.contract.findMany({
+        where: {
+          clientId,
+        },
+
+        include: {
+          scheduleDays: {
+            where: {
+              active: true,
+            },
+          },
+
+          pricingSnapshot:
+            true,
+
+          serviceLocation:
+            true,
+
+          primaryCaretaker: {
+            select: {
+              id: true,
+              publicCode: true,
+
+              user: {
+                select: {
+                  firstName: true,
+                  lastName: true,
+                  profilePhoto: true,
+                },
+              },
+            },
+          },
+        },
+
+        orderBy: {
+          createdAt:
+            'desc',
+        },
+      });
+
+    return {
+      success: true,
+      data:
+        rows,
+    };
+  }
+
+  // ===========================================================================
+  // STAFF QUEUES
+  // ===========================================================================
+
+  async listPending() {
+    const rows =
+      await this.prisma.contract.findMany({
+        where: {
+          status:
+            ContractStatus.PENDING_STAFF_APPROVAL,
+        },
+
+        include: {
+          scheduleDays: true,
+          pricingSnapshot: true,
+          serviceLocation: true,
+        },
+
+        orderBy: {
+          createdAt:
+            'asc',
+        },
+      });
+
+    return {
+      success: true,
+      data:
+        rows,
+    };
+  }
+
+  async listReliefNeeded() {
+    const rows =
+      await this.prisma.contractSession.findMany({
+        where: {
+          status:
+            ContractSessionStatus.RELIEF_MATCHING,
+        },
+
+        include: {
+          contract: {
+            select: {
+              id: true,
+              publicCode: true,
+              recipientName: true,
+              serviceType: true,
+            },
+          },
+
+          booking: {
+            select: {
+              id: true,
+              publicCode: true,
+              requestedStartAt: true,
+              status: true,
+            },
+          },
+        },
+
+        orderBy: {
+          scheduledStartAt:
+            'asc',
+        },
+      });
+
+    return {
+      success: true,
+      data:
+        rows,
+    };
+  }
+
+    // ===========================================================================
+  // STAFF APPROVAL
+  // ===========================================================================
+
+  async approve(
+    contractId: string,
+    staffUserId: string,
+    dto: ReviewContractDto,
+  ) {
+    const contract =
+      await this.prisma.contract.findUnique({
+        where: {
+          id: contractId,
+        },
+
+        include: {
+          scheduleDays: {
+            where: {
+              active: true,
+            },
+          },
+
+          pricingSnapshot: true,
+        },
+      });
+
+    if (!contract) {
+      throw new NotFoundException({
+        code: 'CONTRACT_NOT_FOUND',
+
+        message:
+          'We could not find this contract request.',
+      });
+    }
+
+    if (
+      contract.status !==
+      ContractStatus.PENDING_STAFF_APPROVAL
+    ) {
+      throw new BadRequestException({
+        code: 'CONTRACT_REVIEW_LOCKED',
+
+        message:
+          'This contract request has already been reviewed.',
+      });
+    }
+
+    /*
+     * Re-check current product availability at staff approval.
+     *
+     * IMPORTANT:
+     * This does NOT recalculate the client's contract price.
+     *
+     * The PricingSnapshot created when the client submitted the
+     * contract remains the immutable commercial agreement.
+     *
+     * We only make sure that Caretake has not disabled this
+     * duration/frequency before staff approves the request.
+     */
+    const activePolicy =
+      await this.prisma.pricingPolicy.findFirst({
+        where: {
+          status:
+            PricingPolicyStatus.ACTIVE,
+        },
+
+        orderBy: {
+          version: 'desc',
+        },
+      });
+
+    if (!activePolicy) {
+      throw new BadRequestException({
+        code:
+          'CONTRACT_PRICING_NOT_AVAILABLE',
+
+        message:
+          'Contract pricing is temporarily unavailable.',
+      });
+    }
+
+    const rules =
+      parseContractPricingRules(
+        activePolicy.contractPricingRules,
+      );
+
+    if (
+      !rules.durations[
+        contract.duration
+      ] ||
+      !rules.frequencies[
+        contract.frequency
+      ]
+    ) {
+      throw new BadRequestException({
+        code:
+          'CONTRACT_OPTION_NOT_AVAILABLE',
+
+        message:
+          'This contract configuration is no longer available under the active pricing policy.',
+      });
+    }
+
+    /*
+     * A valid recurring schedule must still exist before staff
+     * approval can move the agreement forward.
+     */
+    const requiredDays =
+      contract.frequency ===
+      ContractFrequency.THREE_DAYS_WEEK
+        ? 3
+        : 5;
+
+    if (
+      contract.scheduleDays.length !==
+      requiredDays
+    ) {
+      throw new BadRequestException({
+        code:
+          'CONTRACT_DAY_COUNT_INVALID',
+
+        message:
+          `This contract must contain exactly ${requiredDays} active care days before it can be approved.`,
+      });
+    }
+
+    if (!contract.pricingSnapshot) {
+      throw new BadRequestException({
+        code:
+          'CONTRACT_PRICING_SNAPSHOT_MISSING',
+
+        message:
+          'This contract does not have a valid pricing snapshot and cannot be approved.',
+      });
+    }
+
+    const now =
+      new Date();
+
+    /*
+     * Staff approval is NOT contract activation.
+     *
+     * Correct lifecycle:
+     *
+     * PENDING_STAFF_APPROVAL
+     *        |
+     *        | staff approves
+     *        v
+     * PENDING_CT_CONFIRMATION
+     *        |
+     *        | primary caretaker matched
+     *        | caretaker accepts
+     *        v
+     * ACTIVE
+     *
+     * Therefore:
+     *
+     * - do NOT set activatedAt here
+     * - do NOT set caretakerAcceptedAt here
+     * - do NOT generate ContractSessions here
+     *
+     * ContractOperationsService.caretakerAcceptContract()
+     * owns the PENDING_CT_CONFIRMATION -> ACTIVE transition.
+     */
+    const changed =
+      await this.prisma.contract.updateMany({
+        where: {
+          id: contract.id,
+
+          status:
+            ContractStatus.PENDING_STAFF_APPROVAL,
+        },
+
+        data: {
+          status:
+            ContractStatus.PENDING_CT_CONFIRMATION,
+
+          approvedById:
+            staffUserId,
+
+          approvedAt:
+            now,
+
+          approvalNotes:
+            dto.notes?.trim() ||
+            null,
+
+          /*
+           * Explicitly keep operational activation empty.
+           */
+          activatedAt:
+            null,
+
+          caretakerAcceptedAt:
+            null,
+        },
+      });
+
+    /*
+     * Protect against two staff requests reviewing the same
+     * contract concurrently.
+     */
+    if (
+      changed.count !==
+      1
+    ) {
+      throw new BadRequestException({
+        code:
+          'CONTRACT_REVIEW_LOCKED',
+
+        message:
+          'This contract request has already been reviewed.',
+      });
+    }
+
+    const result =
+      await this.prisma.contract.findUnique({
+        where: {
+          id: contract.id,
+        },
+
+        include: {
+          scheduleDays: {
+            where: {
+              active: true,
+            },
+          },
+
+          sessions: {
+            orderBy: {
+              scheduledStartAt:
+                'asc',
+            },
+          },
+
+          pricingSnapshot:
+            true,
+
+          serviceLocation:
+            true,
+
+          primaryCaretaker: {
+            select: {
+              id: true,
+              publicCode: true,
+
+              user: {
+                select: {
+                  firstName: true,
+                  lastName: true,
+                  profilePhoto: true,
+                },
+              },
+            },
+          },
+        },
+      });
+
+    /*
+ * Staff approval has committed successfully.
+ *
+ * The contract is now PENDING_CT_CONFIRMATION and is eligible
+ * for automatic primary-caretaker matching.
+ *
+ * Queue failure must not undo staff approval. The periodic
+ * contract-maintenance job remains the recovery mechanism and
+ * will pick up any PENDING_CT_CONFIRMATION contract whose
+ * primaryCaretakerId is still null.
+ */
+let primaryMatchingQueued =
+  false;
+
+try {
+  await this.contractAutomationQueue.enqueuePrimaryMatch(
+    contract.id,
+  );
+
+  primaryMatchingQueued =
+    true;
+} catch {
+  /*
+   * Do not fail the approval request here.
+   *
+   * Approval is already persisted and the 15-minute contract
+   * maintenance process can recover the matching attempt.
+   */
+}
+
+return {
+  success: true,
+
+  message:
+    primaryMatchingQueued
+      ? 'Contract approved. Caretake is now selecting a primary caretaker for confirmation.'
+      : 'Contract approved. Caretake will select a primary caretaker shortly.',
+
+  data:
+    result,
+};
+  }
+
+  async reject(
+    contractId: string,
+    staffUserId: string,
+    dto: ReviewContractDto,
+  ) {
+    if (
+      !dto.notes?.trim()
+    ) {
+      throw new BadRequestException({
+        code:
+          'CONTRACT_REJECTION_REASON_REQUIRED',
+
+        message:
+          'Enter a reason before rejecting this contract request.',
+      });
+    }
+
+    const current =
+      await this.prisma.contract.findUnique({
+        where: {
+          id:
+            contractId,
+        },
+
+        select: {
+          status: true,
+        },
+      });
+
+    if (!current) {
+      throw new NotFoundException({
+        code:
+          'CONTRACT_NOT_FOUND',
+
+        message:
+          'We could not find this contract request.',
+      });
+    }
+
+    if (
+      current.status !==
+      ContractStatus.PENDING_STAFF_APPROVAL
+    ) {
+      throw new BadRequestException({
+        code:
+          'CONTRACT_REVIEW_LOCKED',
+
+        message:
+          'This contract request has already been reviewed.',
+      });
+    }
+
+    const now =
+      new Date();
+
+    const changed =
+      await this.prisma.contract.update({
+        where: {
+          id:
+            contractId,
+        },
+
+        data: {
+          status:
+            ContractStatus.CANCELLED,
+
+          approvedById:
+            staffUserId,
+
+          approvedAt:
+            now,
+
+          approvalNotes:
+            dto.notes.trim(),
+
+          cancelledAt:
+            now,
+
+          cancellationReason:
+            dto.notes.trim(),
+        },
+      });
+
+    return {
+      success: true,
+
+      message:
+        'Contract request rejected.',
+
+      data:
+        changed,
+    };
+  }
+
+  // ===========================================================================
+  // ROLLING CONTRACT SESSION GENERATION
+  // ===========================================================================
 
   async generateRollingSessions(
     contractId: string,
@@ -1133,845 +1914,1276 @@ export class ContractService {
           id:
             contractId,
         },
+
         include: {
           scheduleDays: {
             where: {
-              active:
-                true,
+              active: true,
             },
           },
         },
       });
 
     if (!contract) {
-      throw new NotFoundException(
-        'Contract not found',
-      );
+      throw new NotFoundException({
+        code:
+          'CONTRACT_NOT_FOUND',
+
+        message:
+          'We could not find this contract.',
+      });
     }
 
     if (
       contract.status !==
       ContractStatus.ACTIVE
     ) {
-      throw new BadRequestException(
-        'Only active contracts generate service dates',
-      );
+      throw new BadRequestException({
+        code:
+          'CONTRACT_NOT_ACTIVE',
+
+        message:
+          'Only active contracts generate care dates.',
+      });
     }
 
-    const nowUganda =
-      this.startOfUgandaDate(
-        new Date(),
+    const now =
+      new Date();
+
+    /*
+     * Determine "today" using the Uganda calendar rather than
+     * the server's timezone or UTC calendar date.
+     */
+    const today =
+      this.ugandaDateOnly(
+        now,
       );
 
     const generationStart =
-      nowUganda >
+      today >
       contract.startDate
-        ? nowUganda
+        ? today
         : contract.startDate;
 
-    const contractEndExclusive =
-      new Date(
-        contract.endDate.getTime() +
-          1,
-      );
-
+    /*
+     * generationStart is a UTC-midnight DATE KEY, therefore
+     * adding whole UTC days is correct for this date-key model.
+     *
+     * Uganda has no DST, so the MVP1 offset remains stable.
+     */
     const rollingEnd =
       new Date(
         generationStart.getTime() +
           CONTRACT_SESSION_ROLLING_DAYS *
-            24 *
-            60 *
-            60 *
-            1000,
+            86_400_000,
       );
 
     const generationEnd =
       rollingEnd <
-      contractEndExclusive
+      contract.endDate
         ? rollingEnd
-        : contractEndExclusive;
+        : contract.endDate;
+
+    if (
+      generationStart >
+      generationEnd
+    ) {
+      return {
+        success: true,
+        created: 0,
+        existing: 0,
+      };
+    }
+
+    const occurrences =
+      this.expandSessions(
+        generationStart,
+        generationEnd,
+        contract.scheduleDays,
+      );
 
     let created =
       0;
+
     let existing =
       0;
 
     for (
-      const scheduleDay of
-        contract.scheduleDays
+      const occurrence of
+        occurrences
     ) {
-      const dates =
-        this.calculateServiceDates(
-          generationStart,
-          generationEnd,
-          [
-            scheduleDay.dayOfWeek,
-          ],
+      const found =
+        await this.prisma.contractSession.findFirst({
+          where: {
+            contractId:
+              contract.id,
+
+            serviceDate:
+              occurrence.serviceDate,
+          },
+
+          select: {
+            id: true,
+          },
+        });
+
+      if (found) {
+        existing +=
+          1;
+
+        continue;
+      }
+
+      await this.prisma.contractSession.create({
+        data: {
+          contractId:
+            contract.id,
+
+          scheduleDayId:
+            occurrence.scheduleDayId,
+
+          serviceDate:
+            occurrence.serviceDate,
+
+          scheduledStartAt:
+            occurrence.start,
+
+          scheduledEndAt:
+            occurrence.end,
+
+          assignedCaretakerId:
+            contract.primaryCaretakerId,
+
+          isReliefCaretaker:
+            false,
+
+          status:
+            ContractSessionStatus.SCHEDULED,
+        },
+      });
+
+      created +=
+        1;
+    }
+
+    return {
+      success: true,
+      created,
+      existing,
+      horizonStart:
+        generationStart,
+      horizonEnd:
+        generationEnd,
+    };
+  }
+
+  // ===========================================================================
+  // VALIDATE EDIT/AMENDMENT PATCH
+  // ===========================================================================
+
+  private async validateContractPatch(
+    clientId: string,
+    contract: any,
+    dto: UpdateContractRequestDto,
+  ) {
+    const contractData:
+      Record<string, any> =
+        {};
+
+    if (
+      dto.frequency !==
+        undefined &&
+      dto.frequency !==
+        contract.frequency
+    ) {
+      throw new BadRequestException({
+        code:
+          'CONTRACT_FREQUENCY_CHANGE_REQUIRES_NEW_REQUEST',
+
+        message:
+          'Changing between a 3-day and 5-day contract requires a new contract request so Caretake can apply the correct weekly price.',
+      });
+    }
+
+    if (
+      dto.recipientName !==
+      undefined
+    ) {
+      contractData.recipientName =
+        dto.recipientName.trim();
+    }
+
+    if (
+      dto.serviceType !==
+      undefined
+    ) {
+      contractData.serviceType =
+        dto.serviceType;
+    }
+
+    if (
+      dto.serviceLocationId !==
+      undefined
+    ) {
+      const location =
+        await this.prisma.serviceLocation.findFirst({
+          where: {
+            id:
+              dto.serviceLocationId,
+
+            ownerId:
+              clientId,
+          },
+
+          select: {
+            id: true,
+          },
+        });
+
+      if (!location) {
+        throw new BadRequestException({
+          code:
+            'LOCATION_NOT_AVAILABLE',
+
+          message:
+            'This care location is not available for your account. Please confirm the location again.',
+        });
+      }
+
+      contractData.serviceLocationId =
+        dto.serviceLocationId;
+    }
+
+    if (
+      dto.startDate !==
+      undefined
+    ) {
+      contractData.startDate =
+        this.dateOnly(
+          dto.startDate,
+        );
+    }
+
+    if (
+      dto.endDate !==
+      undefined
+    ) {
+      contractData.endDate =
+        this.dateOnly(
+          dto.endDate,
+        );
+    }
+
+    if (
+      dto.sameCaretakerPreferred !==
+      undefined
+    ) {
+      contractData.sameCaretakerPreferred =
+        dto.sameCaretakerPreferred;
+    }
+
+    if (
+      dto.notes !==
+      undefined
+    ) {
+      contractData.specialInstructions =
+        dto.notes.trim() ||
+        null;
+    }
+
+    if (
+      dto.activityNames !==
+      undefined
+    ) {
+      const serviceType =
+        dto.serviceType ??
+        contract.serviceType;
+
+      const activities =
+        await this.activityPolicy.validateBookingActivities(
+          serviceType,
+          dto.activityNames,
         );
 
-      for (
-        const serviceDate of
-          dates
-      ) {
-        const found =
-          await this.prisma.contractSession.findFirst({
-            where: {
-              contractId:
-                contract.id,
-              serviceDate,
-            },
-            select: {
-              id: true,
-            },
-          });
+      contractData.activityNames =
+        activities.map(
+          (value) =>
+            value.title,
+        );
+    }
 
-        if (found) {
-          existing += 1;
-          continue;
-        }
+    let scheduleDays:
+      ContractScheduleInput[] |
+      undefined;
+
+    if (
+      dto.scheduleDays !==
+      undefined
+    ) {
+      const frequency =
+        dto.frequency ??
+        contract.frequency;
+
+      const required =
+        frequency ===
+        ContractFrequency.THREE_DAYS_WEEK
+          ? 3
+          : 5;
+
+      const uniqueDays =
+        new Set(
+          dto.scheduleDays.map(
+            (value) =>
+              value.dayOfWeek,
+          ),
+        );
+
+      if (
+        dto.scheduleDays.length !==
+          required ||
+        uniqueDays.size !==
+          required
+      ) {
+        throw new BadRequestException({
+          code:
+            'CONTRACT_DAY_COUNT_INVALID',
+
+          message:
+            `Choose exactly ${required} different care days for this contract.`,
+        });
+      }
+
+      const activePolicy =
+        await this.prisma.pricingPolicy.findFirst({
+          where: {
+            status:
+              PricingPolicyStatus.ACTIVE,
+          },
+
+          orderBy: {
+            version:
+              'desc',
+          },
+        });
+
+      if (!activePolicy) {
+        throw new BadRequestException({
+          code:
+            'CONTRACT_PRICING_NOT_AVAILABLE',
+
+          message:
+            'Contract pricing is temporarily unavailable.',
+        });
+      }
+
+      scheduleDays =
+        dto.scheduleDays.map(
+          (day) => {
+            const durationMinutes =
+              this.minutes(
+                day.endTime,
+              ) -
+              this.minutes(
+                day.startTime,
+              );
+
+            if (
+              durationMinutes <=
+                0 ||
+              durationMinutes >
+                540
+            ) {
+              throw new BadRequestException({
+                code:
+                  'CONTRACT_DAILY_TIME_INVALID',
+
+                message:
+                  `Choose a valid care period of no more than 9 hours for ${this.friendlyDay(
+                    day.dayOfWeek,
+                  )}.`,
+              });
+            }
+
+            if (
+              durationMinutes <
+              activePolicy.contractMinimumDailyMinutes
+            ) {
+              throw new BadRequestException({
+                code:
+                  'CONTRACT_DAILY_DURATION_TOO_SHORT',
+
+                message:
+                  `Contract care requires at least ${activePolicy.contractMinimumDailyMinutes} minutes per service day.`,
+              });
+            }
+
+            return {
+              dayOfWeek:
+                day.dayOfWeek,
+
+              startTime:
+                day.startTime,
+
+              durationMinutes,
+
+              active:
+                true,
+            };
+          },
+        );
+
+      contractData.dailyDurationMinutes =
+        Math.max(
+          ...scheduleDays.map(
+            (value) =>
+              value.durationMinutes,
+          ),
+        );
+    }
+
+    const start =
+      contractData.startDate ??
+      contract.startDate;
+
+    const end =
+      contractData.endDate ??
+      contract.endDate;
+
+    if (
+      end <=
+      start
+    ) {
+      throw new BadRequestException({
+        code:
+          'CONTRACT_DATE_RANGE_INVALID',
+
+        message:
+          'Choose an end date after the contract start date.',
+      });
+    }
+
+    return {
+      contractData,
+      scheduleDays,
+    };
+  }
+
+  // ===========================================================================
+  // HELPERS
+  // ===========================================================================
+
+  private amendmentType(
+    dto: RequestContractAmendmentDto,
+  ) {
+    if (
+      dto.scheduleDays ||
+      dto.frequency
+    ) {
+      return ContractAmendmentType.DAYS;
+    }
+
+    if (
+      dto.serviceLocationId
+    ) {
+      return ContractAmendmentType.LOCATION;
+    }
+
+    return ContractAmendmentType.OTHER;
+  }
+
+  private contractValues(
+    contract: any,
+  ) {
+    return {
+      serviceType:
+        contract.serviceType,
+
+      recipientName:
+        contract.recipientName,
+
+      serviceLocationId:
+        contract.serviceLocationId,
+
+      frequency:
+        contract.frequency,
+
+      startDate:
+        contract.startDate,
+
+      endDate:
+        contract.endDate,
+
+      activityNames:
+        contract.activityNames,
+
+      sameCaretakerPreferred:
+        contract.sameCaretakerPreferred,
+
+      specialInstructions:
+        contract.specialInstructions,
+
+      scheduleDays:
+        contract.scheduleDays.map(
+          (day: any) => ({
+            dayOfWeek:
+              day.dayOfWeek,
+
+            startTime:
+              day.startTime,
+
+            durationMinutes:
+              day.durationMinutes,
+
+            active:
+              day.active,
+          }),
+        ),
+    };
+  }
+
+  /**
+   * Converts an input contract date into our UTC-midnight
+   * calendar-date key.
+   *
+   * This does NOT mean midnight UTC is the physical beginning
+   * of care in Uganda. It is only the database representation
+   * of a contract calendar date.
+   */
+  private dateOnly(
+    value: string,
+  ) {
+    const date =
+      new Date(
+        `${value.slice(
+          0,
+          10,
+        )}T00:00:00.000Z`,
+      );
+
+    if (
+      Number.isNaN(
+        date.getTime(),
+      )
+    ) {
+      throw new BadRequestException({
+        code:
+          'CONTRACT_DATE_INVALID',
+
+        message:
+          'Choose a valid contract date.',
+      });
+    }
+
+    return date;
+  }
+
+  /**
+   * Returns the Uganda calendar date containing the supplied
+   * physical instant, represented as our UTC-midnight DATE KEY.
+   *
+   * Example:
+   *
+   * physical instant:
+   * 2026-09-05T22:30:00Z
+   *
+   * Uganda:
+   * 2026-09-06 01:30 EAT
+   *
+   * returned date key:
+   * 2026-09-06T00:00:00Z
+   */
+  private ugandaDateOnly(
+    instant: Date,
+  ) {
+    const ugandaClock =
+      new Date(
+        instant.getTime() +
+          UGANDA_UTC_OFFSET_MS,
+      );
+
+    return new Date(
+      Date.UTC(
+        ugandaClock.getUTCFullYear(),
+        ugandaClock.getUTCMonth(),
+        ugandaClock.getUTCDate(),
+        0,
+        0,
+        0,
+        0,
+      ),
+    );
+  }
+
+  private minutes(
+    value: string,
+  ) {
+    const [
+      hour,
+      minute,
+    ] =
+      value
+        .split(':')
+        .map(Number);
+
+    if (
+      !Number.isFinite(
+        hour,
+      ) ||
+      !Number.isFinite(
+        minute,
+      ) ||
+      hour < 0 ||
+      hour > 23 ||
+      minute < 0 ||
+      minute > 59
+    ) {
+      throw new BadRequestException({
+        code:
+          'CONTRACT_TIME_INVALID',
+
+        message:
+          'Choose a valid contract care time.',
+      });
+    }
+
+    return (
+      hour *
+        60 +
+      minute
+    );
+  }
+
+  private friendlyDay(
+    day: DayOfWeek,
+  ) {
+    return (
+      day[0] +
+      day
+        .slice(1)
+        .toLowerCase()
+    );
+  }
+
+  private contractDuration(
+    start: Date,
+    end: Date,
+  ) {
+    const days =
+      Math.ceil(
+        (
+          end.getTime() -
+          start.getTime()
+        ) /
+          86_400_000,
+      );
+
+    if (
+      days <=
+      31
+    ) {
+      return ContractDuration.ONE_MONTH;
+    }
+
+    if (
+      days <=
+      62
+    ) {
+      return ContractDuration.TWO_MONTHS;
+    }
+
+    if (
+      days <=
+      93
+    ) {
+      return ContractDuration.THREE_MONTHS;
+    }
+
+    throw new BadRequestException({
+      code:
+        'CONTRACT_DURATION_OUT_OF_RANGE',
+
+      message:
+        'Contracts can currently run for up to 3 months.',
+    });
+  }
+
+  /**
+   * Expands recurring contract schedule rules into concrete
+   * Uganda-local occurrences represented as UTC instants.
+   *
+   * Contract start/end dates:
+   *   UTC-midnight DATE KEYS representing Uganda dates.
+   *
+   * ContractScheduleDay.startTime:
+   *   Uganda-local wall-clock HH:mm.
+   *
+   * ContractSession.scheduledStartAt/endAt:
+   *   physical UTC instants.
+   */
+  private expandSessions(
+    start: Date,
+    end: Date,
+    days: Array<{
+      id: string;
+      dayOfWeek: DayOfWeek;
+      startTime: string;
+      durationMinutes: number;
+    }>,
+  ) {
+    const result: Array<{
+      scheduleDayId: string;
+      serviceDate: Date;
+      start: Date;
+      end: Date;
+    }> = [];
+
+    for (
+      const day of
+        days
+    ) {
+      /*
+       * Always normalize the cursor to the DATE KEY convention.
+       */
+      const cursor =
+        new Date(
+          Date.UTC(
+            start.getUTCFullYear(),
+            start.getUTCMonth(),
+            start.getUTCDate(),
+            0,
+            0,
+            0,
+            0,
+          ),
+        );
+
+      /*
+       * Find the first matching Uganda calendar weekday.
+       *
+       * Because the cursor is a date key, getUTCDay() gives us
+       * the weekday represented by that key.
+       */
+      while (
+        cursor.getUTCDay() !==
+        DAY_INDEX[
+          day.dayOfWeek
+        ]
+      ) {
+        cursor.setUTCDate(
+          cursor.getUTCDate() +
+            1,
+        );
+      }
+
+      while (
+        cursor.getTime() <=
+        end.getTime()
+      ) {
+        const [
+          hour,
+          minute,
+        ] =
+          day.startTime
+            .split(':')
+            .map(Number);
+
+        const serviceDate =
+          new Date(
+            Date.UTC(
+              cursor.getUTCFullYear(),
+              cursor.getUTCMonth(),
+              cursor.getUTCDate(),
+              0,
+              0,
+              0,
+              0,
+            ),
+          );
+
+        /*
+         * Interpret HH:mm as Uganda-local wall-clock time.
+         *
+         * We first construct the equivalent wall-clock fields
+         * using Date.UTC, then subtract Uganda's +03:00 offset
+         * to obtain the real UTC instant.
+         *
+         * Example:
+         *
+         * Uganda date/time:
+         * 2026-09-07 08:00
+         *
+         * wallClockAsUtc:
+         * 2026-09-07T08:00:00Z
+         *
+         * minus 3 hours:
+         * 2026-09-07T05:00:00Z
+         *
+         * PostgreSQL stores the latter instant.
+         */
+        const wallClockAsUtc =
+          Date.UTC(
+            cursor.getUTCFullYear(),
+            cursor.getUTCMonth(),
+            cursor.getUTCDate(),
+            hour,
+            minute,
+            0,
+            0,
+          );
 
         const scheduledStartAt =
-          this.atUgandaLocalTime(
-            serviceDate,
-            scheduleDay.startTime,
+          new Date(
+            wallClockAsUtc -
+              UGANDA_UTC_OFFSET_MS,
           );
 
         const scheduledEndAt =
           new Date(
             scheduledStartAt.getTime() +
-              scheduleDay.durationMinutes *
-                60 *
-                1000,
+              day.durationMinutes *
+                60_000,
           );
 
-        await this.prisma.contractSession.create({
-          data: {
-            contractId:
-              contract.id,
-            scheduleDayId:
-              scheduleDay.id,
-            serviceDate,
+        result.push({
+          scheduleDayId:
+            day.id,
+
+          serviceDate,
+
+          start:
             scheduledStartAt,
+
+          end:
             scheduledEndAt,
-            assignedCaretakerId:
-              contract.primaryCaretakerId,
-            isReliefCaretaker:
-              false,
-            status:
-              ContractSessionStatus.SCHEDULED,
-          },
         });
 
-        created += 1;
-      }
-    }
-
-    return {
-      contractId,
-      created,
-      existing,
-      generationStart,
-      generationEnd,
-    };
-  }
-
-  private async createBillingPeriods(
-    contractId: string,
-  ) {
-    const contract =
-      await this.prisma.contract.findUnique({
-        where: {
-          id:
-            contractId,
-        },
-        include: {
-          scheduleDays: {
-            where: {
-              active:
-                true,
-            },
-          },
-          pricingSnapshot:
-            true,
-        },
-      });
-
-    if (
-      !contract ||
-      !contract.pricingSnapshot
-    ) {
-      throw new NotFoundException(
-        'Contract pricing was not found',
-      );
-    }
-
-    const months =
-      this.durationMonths(
-        contract.duration,
-      );
-
-    const totalAmount =
-      contract.pricingSnapshot
-        .finalAmount;
-
-    let allocated =
-      0;
-
-    for (
-      let i = 0;
-      i < months;
-      i += 1
-    ) {
-      const periodStart =
-        this.addMonthsClamped(
-          contract.startDate,
-          i,
-        );
-
-      const periodEndExclusive =
-        this.addMonthsClamped(
-          contract.startDate,
-          i + 1,
-        );
-
-      const days =
-        this.calculateServiceDates(
-          periodStart,
-          periodEndExclusive,
-          contract.scheduleDays.map(
-            (row) =>
-              row.dayOfWeek,
-          ),
-        ).length;
-
-      const allDays =
-        this.calculateServiceDates(
-          contract.startDate,
-          new Date(
-            contract.endDate.getTime() +
-              1,
-          ),
-          contract.scheduleDays.map(
-            (row) =>
-              row.dayOfWeek,
-          ),
-        ).length;
-
-      const isLast =
-        i ===
-        months - 1;
-
-      const baseAmount =
-        isLast
-          ? totalAmount -
-            allocated
-          : Math.round(
-              totalAmount *
-                (
-                  days /
-                  Math.max(
-                    1,
-                    allDays,
-                  )
-                ),
-            );
-
-      allocated +=
-        baseAmount;
-
-      await this.prisma.contractBillingPeriod.upsert({
-        where: {
-          contractId_periodNumber: {
-            contractId:
-              contract.id,
-            periodNumber:
-              i + 1,
-          },
-        },
-        create: {
-          contractId:
-            contract.id,
-          periodNumber:
-            i + 1,
-          periodStart,
-          periodEnd:
-            new Date(
-              periodEndExclusive.getTime() -
-                1,
-            ),
-          baseAmount,
-          creditAmount:
-            0,
-          amountDue:
-            baseAmount,
-          amountConfirmedReceived:
-            0,
-          outstandingAmount:
-            baseAmount,
-          dueAt:
-            periodStart,
-        },
-        update: {},
-      });
-    }
-  }
-
-  private async getActivePricingPolicy() {
-    const now =
-      new Date();
-
-    const policy =
-      await this.prisma.pricingPolicy.findFirst({
-        where: {
-          status:
-            PricingPolicyStatus.ACTIVE,
-          AND: [
-            {
-              OR: [
-                {
-                  effectiveFrom:
-                    null,
-                },
-                {
-                  effectiveFrom: {
-                    lte:
-                      now,
-                  },
-                },
-              ],
-            },
-            {
-              OR: [
-                {
-                  effectiveUntil:
-                    null,
-                },
-                {
-                  effectiveUntil: {
-                    gt:
-                      now,
-                  },
-                },
-              ],
-            },
-          ],
-        },
-        orderBy: {
-          version:
-            'desc',
-        },
-      });
-
-    if (!policy) {
-      throw new BadRequestException(
-        'No active pricing policy is configured',
-      );
-    }
-
-    return policy;
-  }
-
-  private async assertContractAccess(
-    userId: string,
-    role: Role,
-    contractId: string,
-  ) {
-    const contract =
-      await this.prisma.contract.findUnique({
-        where: {
-          id:
-            contractId,
-        },
-        select: {
-          id: true,
-          clientId: true,
-          primaryCaretakerId:
-            true,
-        },
-      });
-
-    if (!contract) {
-      throw new NotFoundException(
-        'Contract not found',
-      );
-    }
-
-    if (
-      role === Role.CLIENT
-    ) {
-      if (
-        contract.clientId !==
-        userId
-      ) {
-        throw new ForbiddenException(
-          'You do not have access to this contract',
+        cursor.setUTCDate(
+          cursor.getUTCDate() +
+            7,
         );
       }
-
-      return;
     }
 
-    if (
-      role ===
-      Role.CARETAKER
-    ) {
-      const caretaker =
-        await this.getCaretaker(
-          userId,
-        );
-
-      if (
-        contract.primaryCaretakerId !==
-        caretaker.id
-      ) {
-        throw new ForbiddenException(
-          'You do not have access to this contract',
-        );
-      }
-
-      return;
-    }
-
-    throw new ForbiddenException();
+    return result.sort(
+      (
+        left,
+        right,
+      ) =>
+        left.start.getTime() -
+        right.start.getTime(),
+    );
   }
 
-  private async getClientContractSession(
-    userId: string,
-    contractId: string,
-    contractSessionId:
-      string,
-  ) {
-    const row =
-      await this.prisma.contractSession.findFirst({
-        where: {
-          id:
-            contractSessionId,
-          contractId,
-          contract: {
-            clientId:
-              userId,
-          },
-        },
-      });
+    // ===========================================================================
+  // CARETAKER CONTRACT LIST
+  // ===========================================================================
 
-    if (!row) {
-      throw new NotFoundException(
-        'Contract session not found',
-      );
-    }
-
-    return row;
-  }
-
-  private async getCaretaker(
-    userId: string,
+  async listCaretakerContracts(
+    caretakerUserId: string,
   ) {
     const caretaker =
       await this.prisma.caretakerProfile.findUnique({
         where: {
-          userId,
+          userId:
+            caretakerUserId,
         },
+
         select: {
           id: true,
-          availabilityStatus:
-            true,
         },
       });
 
     if (!caretaker) {
-      throw new NotFoundException(
-        'Caretaker profile not found',
-      );
+      throw new NotFoundException({
+        code:
+          'CARETAKER_PROFILE_NOT_FOUND',
+
+        message:
+          'We could not find your caretaker profile.',
+      });
     }
 
-    return caretaker;
-  }
-
-  private async assertCaretakerScheduleAvailable(
-    caretakerId: string,
-    scheduleDays: Array<{
-      dayOfWeek: DayOfWeek;
-      startTime: string;
-      durationMinutes: number;
-    }>,
-    startDate: Date,
-    endDate: Date,
-  ) {
-    const ruleCount =
-      await this.prisma.availabilityRule.count({
+    const rows =
+      await this.prisma.contract.findMany({
         where: {
-          caretakerId,
-          active:
+          primaryCaretakerId:
+            caretaker.id,
+        },
+
+        include: {
+          scheduleDays: {
+            where: {
+              active: true,
+            },
+
+            orderBy: {
+              dayOfWeek:
+                'asc',
+            },
+          },
+
+          pricingSnapshot:
             true,
-          dayOfWeek: {
-            in:
-              scheduleDays.map(
-                (row) =>
-                  row.dayOfWeek,
-              ),
+
+          serviceLocation:
+            true,
+
+          sessions: {
+            where: {
+              assignedCaretakerId:
+                caretaker.id,
+            },
+
+            orderBy: {
+              scheduledStartAt:
+                'asc',
+            },
+
+            take: 10,
+
+            include: {
+              booking: {
+                select: {
+                  id: true,
+                  publicCode: true,
+                  status: true,
+                },
+              },
+            },
           },
         },
+
+        orderBy: {
+          createdAt:
+            'desc',
+        },
       });
+
+    return {
+      success: true,
+
+      data:
+        rows.map(
+          (contract) =>
+            this.caretakerContractProjection(
+              contract,
+            ),
+        ),
+    };
+  }
+
+  // ===========================================================================
+  // CARETAKER CONTRACT DETAIL
+  // ===========================================================================
+
+  async getCaretakerContract(
+    caretakerUserId: string,
+    contractId: string,
+  ) {
+    const cleanContractId =
+      contractId?.trim();
 
     if (
-      ruleCount <
-      scheduleDays.length
+      !cleanContractId ||
+      cleanContractId ===
+        'index' ||
+      cleanContractId ===
+        'undefined' ||
+      cleanContractId ===
+        'null'
     ) {
-      throw new BadRequestException(
-        'Caretaker availability does not cover all selected contract weekdays',
-      );
+      throw new BadRequestException({
+        code:
+          'CONTRACT_ID_INVALID',
+
+        message:
+          'A valid contract ID is required.',
+      });
     }
 
-    const conflict =
-      await this.prisma.contractSession.findFirst({
+    const caretaker =
+      await this.prisma.caretakerProfile.findUnique({
         where: {
-          assignedCaretakerId:
-            caretakerId,
-          status: {
-            notIn: [
-              ContractSessionStatus.CANCELLED_BY_CLIENT,
-              ContractSessionStatus.SERVICE_FAILURE,
-              ContractSessionStatus.COMPLETED,
-            ],
-          },
-          serviceDate: {
-            gte:
-              startDate,
-            lte:
-              endDate,
-          },
+          userId:
+            caretakerUserId,
         },
+
         select: {
           id: true,
         },
       });
 
-    if (conflict) {
-      /*
-       * Existing generated contract dates are a strong conflict signal.
-       * Exact time-overlap checks still run on per-date time changes.
-       */
-      throw new BadRequestException(
-        'Caretaker already has contract service dates in the requested period',
-      );
+    if (!caretaker) {
+      throw new NotFoundException({
+        code:
+          'CARETAKER_PROFILE_NOT_FOUND',
+
+        message:
+          'We could not find your caretaker profile.',
+      });
     }
+
+    const contract =
+      await this.prisma.contract.findFirst({
+        where: {
+          id:
+            cleanContractId,
+
+          primaryCaretakerId:
+            caretaker.id,
+        },
+
+        include: {
+          scheduleDays: {
+            where: {
+              active: true,
+            },
+
+            orderBy: {
+              dayOfWeek:
+                'asc',
+            },
+          },
+
+          pricingSnapshot:
+            true,
+
+          serviceLocation:
+            true,
+
+          sessions: {
+            orderBy: {
+              scheduledStartAt:
+                'asc',
+            },
+
+            include: {
+              assignedCaretaker: {
+                select: {
+                  id: true,
+                  publicCode: true,
+
+                  user: {
+                    select: {
+                      firstName: true,
+                      lastName: true,
+                      profilePhoto: true,
+                    },
+                  },
+                },
+              },
+
+              booking: {
+                select: {
+                  id: true,
+                  publicCode: true,
+                  status: true,
+                },
+              },
+            },
+          },
+
+          amendments: {
+            orderBy: {
+              createdAt:
+                'desc',
+            },
+          },
+        },
+      });
+
+    if (!contract) {
+      throw new NotFoundException({
+        code:
+          'CONTRACT_NOT_FOUND',
+
+        message:
+          'This contract is not available to your caretaker account.',
+      });
+    }
+
+    return {
+      success: true,
+
+      data:
+        this.caretakerContractProjection(
+          contract,
+        ),
+    };
   }
 
-  private async assertNoCaretakerConflict(
-    caretakerId: string,
-    startAt: Date,
-    endAt: Date,
-    excludeContractSessionId:
-      string,
-  ) {
-    const contractConflict =
-      await this.prisma.contractSession.findFirst({
-        where: {
-          id: {
-            not:
-              excludeContractSessionId,
-          },
-          assignedCaretakerId:
-            caretakerId,
-          status: {
-            notIn: [
-              ContractSessionStatus.CANCELLED_BY_CLIENT,
-              ContractSessionStatus.SERVICE_FAILURE,
-              ContractSessionStatus.COMPLETED,
-            ],
-          },
-          scheduledStartAt: {
-            lt:
-              endAt,
-          },
-          scheduledEndAt: {
-            gt:
-              startAt,
-          },
-        },
-        select: {
-          id: true,
-        },
-      });
 
-    if (contractConflict) {
-      throw new BadRequestException(
-        'Requested time conflicts with another contract session',
-      );
-    }
+    // ===========================================================================
+  // CARETAKER CONTRACT PROJECTION
+  // ===========================================================================
 
-    const bookingConflict =
-      await this.prisma.caretakerAssignment.findFirst({
-        where: {
-          caretakerId,
-          status:
-            AssignmentStatus.ACTIVE,
-          scheduledStartAt: {
-            lt:
-              endAt,
+  private caretakerContractProjection(
+  contract: any,
+) {
+  const needsResponse =
+    contract.status ===
+    ContractStatus.PENDING_CT_CONFIRMATION;
+
+  const active =
+    contract.status ===
+    ContractStatus.ACTIVE;
+
+  const bucket =
+    needsResponse
+      ? 'NEEDS_RESPONSE'
+      : active
+        ? 'ACTIVE'
+        : 'PAST';
+
+  const sessions =
+    (contract.sessions ?? []).map(
+      (session: any) => {
+        const terminal =
+          session.status ===
+            ContractSessionStatus.CANCELLED_BY_CLIENT ||
+          session.status ===
+            ContractSessionStatus.SERVICE_FAILURE ||
+          session.status ===
+            ContractSessionStatus.COMPLETED;
+
+        const reliefInProgress =
+          session.status ===
+            ContractSessionStatus.RELIEF_REQUESTED ||
+          session.status ===
+            ContractSessionStatus.RELIEF_MATCHING;
+
+        /*
+         * Keep this aligned with
+         * ContractOperationsService.requestRelief().
+         *
+         * MVP1 relief is a pre-materialization operation.
+         * Once Booking exists, operational reassignment owns
+         * caretaker changes instead.
+         */
+        const canRequestRelief =
+          active &&
+          !terminal &&
+          !reliefInProgress &&
+          !session.booking;
+
+        /*
+         * A materialized Booking means this occurrence has entered
+         * the normal operational care pipeline.
+         *
+         * The mobile app can use booking.id to open Active Care.
+         * The Active Care endpoint remains responsible for enforcing
+         * the exact booking/session lifecycle permissions.
+         */
+        const canOpenActiveCare =
+          active &&
+          !terminal &&
+          Boolean(
+            session.booking?.id,
+          );
+
+        return {
+          ...session,
+
+          actions: {
+            canRequestRelief,
+
+            canOpenActiveCare,
           },
-          scheduledEndAt: {
-            gt:
-              startAt,
-          },
-        },
-        select: {
-          id: true,
-        },
-      });
+        };
+      },
+    );
 
-    if (bookingConflict) {
-      throw new BadRequestException(
-        'Requested time conflicts with another booking assignment',
-      );
-    }
-  }
+  return {
+    id:
+      contract.id,
 
-  private durationMonths(
+    publicCode:
+      contract.publicCode,
+
+    status:
+      contract.status,
+
+    bucket,
+
+    /*
+     * Contract-level actions.
+     *
+     * The API mutation remains authoritative; these flags exist
+     * so mobile does not need to reproduce contract lifecycle
+     * rules merely to decide which controls to display.
+     */
+    actions: {
+      canAccept:
+        needsResponse,
+
+      canDecline:
+        needsResponse,
+    },
+
+    recipientName:
+      contract.recipientName,
+
+    serviceType:
+      contract.serviceType,
+
     duration:
-      ContractDuration,
-  ) {
-    switch (
-      duration
-    ) {
-      case ContractDuration.ONE_MONTH:
-        return 1;
-      case ContractDuration.TWO_MONTHS:
-        return 2;
-      case ContractDuration.THREE_MONTHS:
-        return 3;
-      default:
-        throw new BadRequestException(
-          'Unsupported contract duration',
-        );
-    }
-  }
+      contract.duration,
 
-  private calculateServiceDates(
-    startInclusive: Date,
-    endExclusive: Date,
-    days:
-      DayOfWeek[],
-  ) {
-    const wanted =
-      new Set(
-        days.map(
-          (day) =>
-            DAY_INDEX[
-              day
-            ],
-        ),
-      );
+    frequency:
+      contract.frequency,
 
-    const dates:
-      Date[] =
-      [];
+    startDate:
+      contract.startDate,
 
-    let cursor =
-      this.startOfUgandaDate(
-        startInclusive,
-      );
+    endDate:
+      contract.endDate,
 
-    const end =
-      this.startOfUgandaDate(
-        endExclusive,
-      );
+    dailyDurationMinutes:
+      contract.dailyDurationMinutes,
 
-    while (
-      cursor <
-      end
-    ) {
-      const localWeekday =
-        this.ugandaWeekday(
-          cursor,
-        );
+    sameCaretakerPreferred:
+      contract.sameCaretakerPreferred,
 
-      if (
-        wanted.has(
-          localWeekday,
-        )
-      ) {
-        dates.push(
-          new Date(
-            cursor,
-          ),
-        );
-      }
+    specialInstructions:
+      contract.specialInstructions ??
+      null,
 
-      cursor =
-        new Date(
-          cursor.getTime() +
-            24 *
-              60 *
-              60 *
-              1000,
-        );
-    }
+    activityNames:
+      contract.activityNames ??
+      [],
 
-    return dates;
-  }
+    clientAcceptedAt:
+      contract.clientAcceptedAt ??
+      null,
 
-  private startOfUgandaDate(
-    value: Date,
-  ) {
-    const shifted =
-      new Date(
-        value.getTime() +
-          UGANDA_UTC_OFFSET_HOURS *
-            60 *
-            60 *
-            1000,
-      );
+    caretakerAcceptedAt:
+      contract.caretakerAcceptedAt ??
+      null,
 
-    return new Date(
-      Date.UTC(
-        shifted.getUTCFullYear(),
-        shifted.getUTCMonth(),
-        shifted.getUTCDate(),
-      ) -
-        UGANDA_UTC_OFFSET_HOURS *
-          60 *
-          60 *
-          1000,
-    );
-  }
+    scheduleDays:
+      contract.scheduleDays ??
+      [],
 
-  private ugandaWeekday(
-    value: Date,
-  ) {
-    const shifted =
-      new Date(
-        value.getTime() +
-          UGANDA_UTC_OFFSET_HOURS *
-            60 *
-            60 *
-            1000,
-      );
+    pricingSnapshot:
+      contract.pricingSnapshot
+        ? {
+            currency:
+              contract.pricingSnapshot.currency,
 
-    return shifted.getUTCDay();
-  }
+            finalAmount:
+              contract.pricingSnapshot.finalAmount,
+          }
+        : null,
 
-  private atUgandaLocalTime(
-    serviceDate: Date,
-    time:
-      string,
-  ) {
-    const shifted =
-      new Date(
-        serviceDate.getTime() +
-          UGANDA_UTC_OFFSET_HOURS *
-            60 *
-            60 *
-            1000,
-      );
+    serviceLocation:
+      contract.serviceLocation ??
+      null,
 
-    const [
-      hour,
-      minute,
-    ] =
-      time
-        .split(':')
-        .map(
-          Number,
-        );
+    sessions,
 
-    return new Date(
-      Date.UTC(
-        shifted.getUTCFullYear(),
-        shifted.getUTCMonth(),
-        shifted.getUTCDate(),
-        hour,
-        minute,
-      ) -
-        UGANDA_UTC_OFFSET_HOURS *
-          60 *
-          60 *
-          1000,
-    );
-  }
-
-  private sameUgandaCalendarDate(
-    a: Date,
-    b: Date,
-  ) {
-    return (
-      this.startOfUgandaDate(
-        a,
-      ).getTime() ===
-      this.startOfUgandaDate(
-        b,
-      ).getTime()
-    );
-  }
-
-  private addMonthsClamped(
-    value: Date,
-    months: number,
-  ) {
-    const shifted =
-      new Date(
-        value.getTime() +
-          UGANDA_UTC_OFFSET_HOURS *
-            60 *
-            60 *
-            1000,
-      );
-
-    const year =
-      shifted.getUTCFullYear();
-    const month =
-      shifted.getUTCMonth();
-    const day =
-      shifted.getUTCDate();
-
-    const targetMonthDate =
-      new Date(
-        Date.UTC(
-          year,
-          month +
-            months,
-          1,
-        ),
-      );
-
-    const lastDay =
-      new Date(
-        Date.UTC(
-          targetMonthDate.getUTCFullYear(),
-          targetMonthDate.getUTCMonth() +
-            1,
-          0,
-        ),
-      ).getUTCDate();
-
-    const clampedDay =
-      Math.min(
-        day,
-        lastDay,
-      );
-
-    return new Date(
-      Date.UTC(
-        targetMonthDate.getUTCFullYear(),
-        targetMonthDate.getUTCMonth(),
-        clampedDay,
-      ) -
-        UGANDA_UTC_OFFSET_HOURS *
-          60 *
-          60 *
-          1000,
-    );
-  }
-
-  private generateCode(
-    prefix: string,
-  ) {
-    return `${prefix}-${randomBytes(
-      4,
-    )
-      .toString(
-        'hex',
-      )
-      .toUpperCase()}`;
-  }
+    amendments:
+      contract.amendments ??
+      [],
+  };
+}
 }

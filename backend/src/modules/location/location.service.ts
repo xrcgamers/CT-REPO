@@ -66,10 +66,13 @@ export class LocationService {
       );
     }
 
+    const receivedAt =
+      new Date();
+
     const capturedAt =
       dto.capturedAt
         ? new Date(dto.capturedAt)
-        : new Date();
+        : receivedAt;
 
     if (
       Number.isNaN(
@@ -86,7 +89,7 @@ export class LocationService {
 
     if (
       capturedAt.getTime() >
-      Date.now() + maximumFutureMs
+      receivedAt.getTime() + maximumFutureMs
     ) {
       throw new BadRequestException(
         'Location timestamp is invalid',
@@ -123,40 +126,32 @@ export class LocationService {
               },
             });
 
-          const current =
-            await tx.caretakerProfile.findUnique({
-              where: {
-                id:
-                  caretaker.id,
-              },
-              select: {
-                currentLocationAt:
-                  true,
-              },
-            });
-
-          if (
-            !current?.currentLocationAt ||
-            capturedAt.getTime() >=
-              current.currentLocationAt.getTime()
-          ) {
-            await tx.caretakerProfile.update({
-              where: {
-                id:
-                  caretaker.id,
-              },
-              data: {
-                currentLatitude:
-                  dto.latitude,
-                currentLongitude:
-                  dto.longitude,
-                currentLocationAccuracy:
-                  dto.accuracyMeters,
-                currentLocationAt:
-                  capturedAt,
-              },
-            });
-          }
+          /*
+           * currentLocationAt is the matching-freshness heartbeat:
+           * it records when CareTake successfully receives a valid
+           * operational location update from an AVAILABLE Caretaker.
+           *
+           * LocationEvent.capturedAt remains the device/GPS sample
+           * timestamp for audit and history. A stationary Caretaker
+           * may legitimately send the same cached GPS sample while
+           * the server heartbeat continues to advance.
+           */
+          await tx.caretakerProfile.update({
+            where: {
+              id:
+                caretaker.id,
+            },
+            data: {
+              currentLatitude:
+                dto.latitude,
+              currentLongitude:
+                dto.longitude,
+              currentLocationAccuracy:
+                dto.accuracyMeters,
+              currentLocationAt:
+                receivedAt,
+            },
+          });
 
           return event;
         },
@@ -176,6 +171,8 @@ export class LocationService {
         accuracyMeters:
           dto.accuracyMeters,
         capturedAt,
+        currentLocationAt:
+          receivedAt,
       },
     };
   }

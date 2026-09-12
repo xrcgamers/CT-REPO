@@ -5,6 +5,7 @@ import {
 import {
   StaffAuthModule,
 } from '../staff-auth/staff-auth.module';
+import { SessionModule } from '../session/session.module';
 
 import {
   StaffOperationsController,
@@ -17,6 +18,7 @@ import {
 @Module({
   imports: [
     StaffAuthModule,
+    SessionModule,
   ],
 
   controllers: [

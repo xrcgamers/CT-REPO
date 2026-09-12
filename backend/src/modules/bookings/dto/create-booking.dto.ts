@@ -14,7 +14,6 @@ import {
 import {
   BookingMode,
   ServiceType,
-  TransportPreference,
 } from '@prisma/client';
 
 export class CreateBookingDto {
@@ -25,12 +24,17 @@ export class CreateBookingDto {
   bookingMode: BookingMode;
 
   @IsOptional()
-  @IsEnum(TransportPreference)
-  transportPreference?: TransportPreference;
-
-  @IsOptional()
   @IsString()
   careRecipientId?: string;
+
+  /**
+   * Optional Client preference only.
+   * Matching must still re-check full eligibility and may fall back
+   * to another Caretaker if this Caretaker is unavailable.
+   */
+  @IsOptional()
+  @IsString()
+  preferredCaretakerId?: string;
 
   @IsString()
   serviceLocationId: string;
@@ -41,12 +45,8 @@ export class CreateBookingDto {
 
   @IsInt()
   @Min(1)
-  @Max(24)
+  @Max(9)
   requestedDurationHours: number;
-
-  @IsOptional()
-  @IsString()
-  preferredCaretakerId?: string;
 
   @IsOptional()
   @IsArray()

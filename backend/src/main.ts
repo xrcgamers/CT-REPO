@@ -1,6 +1,11 @@
-﻿import 'reflect-metadata';
+import 'reflect-metadata';
 
-import { Logger, ValidationPipe } from '@nestjs/common';
+import {
+  BadRequestException,
+  Logger,
+  ValidationError,
+  ValidationPipe,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
@@ -9,6 +14,52 @@ import compression from 'compression';
 import helmet from 'helmet';
 
 import { AppModule } from './app.module';
+import {
+  GlobalHttpExceptionFilter,
+} from './common/http-exception.filter';
+
+
+function validationFieldErrors(
+  errors: ValidationError[],
+  prefix = '',
+): Record<string, string> {
+  const result:
+    Record<string, string> = {};
+
+  for (const error of errors) {
+    const field =
+      prefix
+        ? `${prefix}.${error.property}`
+        : error.property;
+
+    const constraints =
+      error.constraints
+        ? Object.values(
+            error.constraints,
+          )
+        : [];
+
+    if (constraints.length > 0) {
+      result[field] =
+        constraints[0];
+    }
+
+    if (
+      error.children &&
+      error.children.length > 0
+    ) {
+      Object.assign(
+        result,
+        validationFieldErrors(
+          error.children,
+          field,
+        ),
+      );
+    }
+  }
+
+  return result;
+}
 
 async function bootstrap() {
   const logger = new Logger('Bootstrap');
@@ -45,6 +96,10 @@ async function bootstrap() {
     credentials: true,
   });
 
+  app.useGlobalFilters(
+    new GlobalHttpExceptionFilter(),
+  );
+
   app.useGlobalPipes(
     new ValidationPipe({
       whitelist: true,
@@ -53,12 +108,24 @@ async function bootstrap() {
       transformOptions: {
         enableImplicitConversion: true,
       },
+      exceptionFactory: (
+        errors: ValidationError[],
+      ) =>
+        new BadRequestException({
+          code: 'VALIDATION_ERROR',
+          message:
+            'Some fields need attention.',
+          fieldErrors:
+            validationFieldErrors(
+              errors,
+            ),
+        }),
     }),
   );
 
   const swaggerConfig = new DocumentBuilder()
-    .setTitle('Caretake API')
-    .setDescription('Caretake platform API')
+    .setTitle('CareTake API')
+    .setDescription('CareTake platform API')
     .setVersion('1.0')
     .addBearerAuth()
     .addTag('Auth')
@@ -84,17 +151,18 @@ async function bootstrap() {
 
   await app.listen(port, '0.0.0.0');
 
-  logger.log(`Caretake API running on port ${port}`);
+  logger.log(`CareTake API running on port ${port}`);
   logger.log(`Swagger available at /api/v1/docs`);
 }
 
 bootstrap().catch((error: unknown) => {
-  const logger = new Logger('Bootstrap');
+  console.error('CARETAKE STARTUP ERROR:');
 
-  logger.error(
-    'Caretake failed to start',
-    error instanceof Error ? error.stack : String(error),
-  );
+  if (error instanceof Error) {
+    console.error(error.stack ?? error.message);
+  } else {
+    console.error(error);
+  }
 
   process.exit(1);
 });

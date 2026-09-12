@@ -68,7 +68,7 @@ export async function activateCaretaker(
       );
   } catch {
     throw new ApiError(
-      'Could not reach Caretake. Check your connection and try again.',
+      'Could not reach CareTake. Check your connection and try again.',
       0,
     );
   }

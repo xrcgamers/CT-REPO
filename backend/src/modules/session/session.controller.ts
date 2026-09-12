@@ -1,3 +1,4 @@
+import { RequestSessionFinishDto } from './dto/request-session-finish.dto';
 import {
   Body,
   Controller,
@@ -34,6 +35,9 @@ import {
 import {
   RequestSessionExtensionDto,
 } from './dto/request-session-extension.dto';
+import {
+  RemoveSessionActivityDto,
+} from './dto/remove-session-activity.dto';
 import {
   SessionService,
 } from './session.service';
@@ -156,6 +160,29 @@ export class SessionController {
         req.user.id,
         req.user.role,
         sessionId,
+        dto,
+      );
+  }
+
+  @Post(
+    ':sessionId/activities/:activityId/remove',
+  )
+  removeActivity(
+    @Req()
+    req: AuthenticatedRequest,
+    @Param('sessionId')
+    sessionId: string,
+    @Param('activityId')
+    activityId: string,
+    @Body()
+    dto: RemoveSessionActivityDto,
+  ) {
+    return this.sessionService
+      .removeActivity(
+        req.user.id,
+        req.user.role,
+        sessionId,
+        activityId,
         dto,
       );
   }
@@ -284,17 +311,16 @@ export class SessionController {
 
   @Post(':sessionId/request-finish')
   requestFinish(
-    @Req()
-    req: AuthenticatedRequest,
-    @Param('sessionId')
-    sessionId: string,
+    @Req() req: AuthenticatedRequest,
+    @Param('sessionId') sessionId: string,
+    @Body() dto: RequestSessionFinishDto,
   ) {
-    return this.sessionService
-      .requestFinish(
-        req.user.id,
-        req.user.role,
-        sessionId,
-      );
+    return this.sessionService.requestFinish(
+      req.user.id,
+      req.user.role,
+      sessionId,
+      dto,
+    );
   }
 
   @Post(':sessionId/confirm-completion')

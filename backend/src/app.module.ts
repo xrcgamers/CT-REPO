@@ -8,8 +8,10 @@ import { AuthModule } from './modules/auth/auth.module';
 import { ClientModule } from './modules/client/client.module';
 import { BookingModule } from './modules/bookings/booking.module';
 import { LocationModule } from './modules/location/location.module';
+import { ClientLocationModule } from './modules/client-location/client-location.module';
 import { MatchingModule } from './modules/matching/matching.module';
 import { SessionModule } from './modules/session/session.module';
+import { ActivitiesModule } from './modules/activities/activities.module';
 
 import { PricingModule } from './modules/pricing/pricing.module';
 import { FinanceModule } from './modules/finance/finance.module';
@@ -34,6 +36,7 @@ import { StaffOverridesModule } from './modules/staff-overrides/staff-overrides.
 import { StaffFinanceModule } from './modules/staff-finance/staff-finance.module';
 import { StaffContractsModule } from './modules/staff-contracts/staff-contracts.module';
 import { StaffManagementModule } from './modules/staff-management/staff-management.module';
+import { SchedulingModule } from './modules/scheduling/scheduling.module';
 
 @Module({
   imports: [
@@ -69,8 +72,10 @@ import { StaffManagementModule } from './modules/staff-management/staff-manageme
     ClientModule,
     BookingModule,
     LocationModule,
+    ClientLocationModule,
     MatchingModule,
     SessionModule,
+    ActivitiesModule,
 
     // Pricing and payments
     PricingModule,
@@ -103,6 +108,7 @@ import { StaffManagementModule } from './modules/staff-management/staff-manageme
     StaffFinanceModule,
     StaffContractsModule,
     StaffManagementModule,
+    SchedulingModule,
   ],
 })
 export class AppModule {}

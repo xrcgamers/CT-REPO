@@ -1,0 +1,32 @@
+import { scaledTypography } from '@/design/typography';
+import { typography as careTypography } from '@/design/typography';
+import { router } from 'expo-router';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { useAccessibility, accessibilityHint } from '@/context/accessibility-context';
+import { mobileTheme as theme } from '@/features/mobile/ui/theme';
+
+export function ScreenHeader({ title, subtitle, back = true }: { title: string; subtitle?: string; back?: boolean }) {
+  const {preferences,textScale,borderWidth}=useAccessibility();
+  return (
+    <View style={styles.wrap}>
+      <View style={styles.row}>
+        {back ? (
+          <Pressable accessibilityRole="button" accessibilityLabel="Back" accessibilityHint={accessibilityHint(preferences.screenReaderHints,"Return to the previous screen.")} onPress={() => router.back()} style={[styles.back,{borderWidth,borderColor:theme.colors.border}]}>
+            <Text style={styles.backText}>{'\u2039'}</Text>
+          </Pressable>
+        ) : null}
+        <Text accessibilityRole="header" style={[styles.title, scaledTypography('pageTitle', textScale)]}>{title}</Text>
+      </View>
+      {subtitle ? <Text style={[styles.subtitle, scaledTypography('secondary', textScale)]}>{subtitle}</Text> : null}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  wrap: { paddingHorizontal: 20, paddingTop: 18, paddingBottom: 16 },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  back: { width: 36, height: 36, borderRadius: 18, backgroundColor: theme.colors.surface, alignItems: 'center', justifyContent: 'center' },
+  backText: {...careTypography.body, color: theme.colors.text},
+  title: {...careTypography.headline, color: theme.colors.text, flexShrink: 1},
+  subtitle: {...careTypography.headline, color: theme.colors.textSecondary, marginTop: 8},
+});

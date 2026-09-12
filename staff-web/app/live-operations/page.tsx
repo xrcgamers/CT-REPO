@@ -1,122 +1,105 @@
 'use client';
 
+import Link from 'next/link';
 import {
-  DataState,
-} from '@/components/data-state';
-import {
-  SimpleTable,
-} from '@/components/simple-table';
-import {
-  StaffShell,
-} from '@/components/staff-shell';
-import {
-  StatusBadge,
-} from '@/components/status-badge';
-import {
-  useApiData,
-} from '@/components/use-api-data';
-import type {
-  ApiEnvelope,
-} from '@/types/staff';
+  Activity,
+  AlertCircle,
+  ClipboardList,
+} from 'lucide-react';
 
-type Session = {
-  id: string;
-  publicCode: string;
-  status: string;
-  scheduledStartAt: string;
-  startedAt?: string;
-  booking: {
-    publicCode: string;
-    serviceType?: string;
-    client?: {
-      firstName?: string;
-      lastName?: string;
-      phone?: string;
-    };
-  };
-  caretaker: {
-    publicCode?: string;
-    user?: {
-      firstName?: string;
-      lastName?: string;
-      phone?: string;
-    };
-  };
-};
+import { StaffShell } from '@/components/staff-shell';
 
 export default function LiveOperationsPage() {
-  const { data, loading, error } =
-    useApiData<ApiEnvelope<Session[]>>(
-      '/staff/live-operations',
-    );
-
-  const rows = data?.data ?? [];
-
   return (
     <StaffShell
-      title="Live operations"
-      subtitle="Sessions currently en route, arrived, in progress or awaiting completion."
+      title="Live Operations"
+      subtitle="Monitor active care sessions and respond to operational exceptions."
     >
-      <DataState
-        loading={loading}
-        error={error}
-        empty={!loading && rows.length === 0}
-      >
-        <SimpleTable
-          rows={rows}
-          keyOf={(row) => row.id}
-          columns={[
-            {
-              header: 'Session',
-              cell: (row) => (
-                <strong>{row.publicCode}</strong>
-              ),
-            },
-            {
-              header: 'Booking',
-              cell: (row) =>
-                row.booking.publicCode,
-            },
-            {
-              header: 'Client',
-              cell: (row) =>
-                [
-                  row.booking.client?.firstName,
-                  row.booking.client?.lastName,
-                ]
-                  .filter(Boolean)
-                  .join(' ') || '—',
-            },
-            {
-              header: 'Caretaker',
-              cell: (row) =>
-                [
-                  row.caretaker.user?.firstName,
-                  row.caretaker.user?.lastName,
-                ]
-                  .filter(Boolean)
-                  .join(' ') ||
-                row.caretaker.publicCode ||
-                '—',
-            },
-            {
-              header: 'Scheduled',
-              cell: (row) =>
-                new Date(
-                  row.scheduledStartAt,
-                ).toLocaleString(),
-            },
-            {
-              header: 'Status',
-              cell: (row) => (
-                <StatusBadge
-                  value={row.status}
-                />
-              ),
-            },
-          ]}
-        />
-      </DataState>
+      <div className="stack">
+        <section className="panel">
+          <div className="panel-heading">
+            <div>
+              <h2>Live care operations</h2>
+              <p className="muted">
+                Individual session operations are available from
+                the session detail screen.
+              </p>
+            </div>
+
+            <Activity size={20} />
+          </div>
+
+          <div className="detail-grid">
+            <div className="detail-item">
+              <span>Session monitoring</span>
+              <strong>Operational detail</strong>
+              <small className="muted">
+                Open a booking to inspect its associated care
+                session and operational state.
+              </small>
+            </div>
+
+            <div className="detail-item">
+              <span>Reported problems</span>
+              <strong>Exception handling</strong>
+              <small className="muted">
+                Session problems are handled from the individual
+                session operations screen.
+              </small>
+            </div>
+
+            <div className="detail-item">
+              <span>Staff controls</span>
+              <strong>Audited overrides</strong>
+              <small className="muted">
+                Operational overrides remain attached to the
+                affected session.
+              </small>
+            </div>
+          </div>
+        </section>
+
+        <section className="panel">
+          <div className="panel-heading">
+            <div>
+              <h2>Open operational work</h2>
+              <p className="muted">
+                Use Bookings to locate care work until the backend
+                Live Operations queue endpoint is connected.
+              </p>
+            </div>
+
+            <ClipboardList size={20} />
+          </div>
+
+          <div className="action-row">
+            <Link
+              href="/bookings"
+              className="primary-button"
+            >
+              <ClipboardList size={17} />
+              View Bookings
+            </Link>
+          </div>
+        </section>
+
+        <section className="panel">
+          <div className="panel-heading">
+            <div>
+              <h2>Live Operations queue</h2>
+            </div>
+
+            <AlertCircle size={19} />
+          </div>
+
+          <p className="muted">
+            The staff frontend does not currently have a confirmed
+            backend collection endpoint for the Live Operations
+            queue. No placeholder API request is made from this
+            page.
+          </p>
+        </section>
+      </div>
     </StaffShell>
   );
 }

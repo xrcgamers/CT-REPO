@@ -1,4 +1,5 @@
 import {
+  ArrayNotEmpty,
   ArrayUnique,
   IsArray,
   IsDateString,
@@ -55,6 +56,16 @@ export class CreateContractDto {
 
   @IsString()
   serviceLocationId: string;
+
+  @IsString()
+  @MaxLength(200)
+  recipientName: string;
+
+  @IsArray()
+  @ArrayNotEmpty()
+  @ArrayUnique()
+  @IsString({ each: true })
+  activityNames: string[];
 
   @IsOptional()
   @IsString()

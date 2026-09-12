@@ -1,3 +1,16 @@
+import {
+  ApiError,
+} from '@/api/errors';
+
+export {
+  ApiError,
+} from '@/api/errors';
+export type {
+  ApiErrorBody,
+  ApiErrorCategory,
+  FieldErrors,
+} from '@/api/errors';
+
 import type {
   AuthUser,
   LoginResponse,
@@ -14,22 +27,6 @@ if (!API_BASE_URL) {
   );
 }
 
-export class ApiError extends Error {
-  status: number;
-  details?: unknown;
-
-  constructor(
-    message: string,
-    status: number,
-    details?: unknown,
-  ) {
-    super(message);
-    this.name = 'ApiError';
-    this.status = status;
-    this.details = details;
-  }
-}
-
 async function parseJsonSafe(response: Response) {
   const text = await response.text();
   if (!text) return null;
@@ -41,7 +38,7 @@ async function parseJsonSafe(response: Response) {
   }
 }
 
-async function request<T>(
+export async function request<T>(
   path: string,
   init: RequestInit = {},
 ): Promise<T> {
@@ -68,7 +65,7 @@ async function request<T>(
     );
   } catch {
     throw new ApiError(
-      'Could not reach Caretake. Check your internet connection and try again.',
+      'Could not reach CareTake. Check your internet connection and try again.',
       0,
     );
   }

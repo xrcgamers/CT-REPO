@@ -1,3 +1,4 @@
+import { typography as careTypography } from '@/design/typography';
 import {
   useCallback,
   useEffect,
@@ -7,6 +8,7 @@ import {
 import {
   ActivityIndicator,
   Linking,
+  Modal,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -16,6 +18,7 @@ import {
 } from 'react-native';
 
 import {
+  router,
   useFocusEffect,
   useLocalSearchParams,
 } from 'expo-router';
@@ -30,6 +33,7 @@ import { useAuth } from
 
 import {
   listCaretakerAssignments,
+  withdrawCaretakerAssignment,
   type CaretakerAssignment,
 } from '@/lib/caretaker-api';
 
@@ -39,12 +43,18 @@ import {
   markSessionArrived,
   markSessionEnRoute,
   requestSessionFinish,
+  flagSessionActivity,
   startSessionActivity,
   verifySessionPin,
   type MobileSession,
 } from '@/lib/session-api';
 
-import { theme } from '@/lib/theme';
+import { mobileTheme as theme } from '@/design';
+import { getUserErrorMessage } from '@/lib/user-error';
+import {
+  confirmSessionPhysicalPaymentReceived,
+} from '@/lib/finance-api';
+import { reportSessionIncident } from '@/lib/safety-api';
 
 const ACTIVE_STATUSES = [
   'UPCOMING',
@@ -52,9 +62,10 @@ const ACTIVE_STATUSES = [
   'CT_ARRIVED',
   'IN_PROGRESS',
   'COMPLETION_REQUESTED',
+  'COMPLETION_CONFIRMED',
 ];
 
-export default function CaretakerActiveScreen() {
+export default function CareTakerActiveScreen() {
   const { session: authSession } =
     useAuth();
 
@@ -85,6 +96,19 @@ export default function CaretakerActiveScreen() {
     useState<string | null>(null);
 
   const [pin, setPin] =
+    useState('');
+
+  const [withdrawOpen, setWithdrawOpen] = useState(false);
+  const [withdrawReason, setWithdrawReason] = useState('');
+
+
+  const [skipActivityId, setSkipActivityId] =
+    useState<string | null>(null);
+  const [skipReason, setSkipReason] =
+    useState('');
+  const [reportNotes, setReportNotes] =
+    useState('');
+  const [incidentDescription, setIncidentDescription] =
     useState('');
 
   const [, setClock] =
@@ -120,8 +144,8 @@ export default function CaretakerActiveScreen() {
        * Always resolve the authenticated CT's
        * assignment as well as the session.
        * The assignment endpoint is the trusted
-       * source for exact destination + selected
-       * OPERATIONAL_ROUTE.
+       * source for the exact destination after
+       * the assignment has been accepted.
        */
       const current =
         sessionId
@@ -167,10 +191,10 @@ export default function CaretakerActiveScreen() {
       setLiveSession(
         response.data,
       );
+
     } catch (e: any) {
       setError(
-        e?.message ||
-          'We could not load this session.',
+        getUserErrorMessage(e, 'We could not load this session. Please try again.'),
       );
     } finally {
       setLoading(false);
@@ -217,8 +241,7 @@ export default function CaretakerActiveScreen() {
       await load();
     } catch (e: any) {
       setError(
-        e?.message ||
-          'We could not update your journey.',
+        getUserErrorMessage(e, 'We could not mark you as on the way. Please try again.'),
       );
     } finally {
       setBusy(false);
@@ -246,9 +269,10 @@ export default function CaretakerActiveScreen() {
         permission.status !==
         'granted'
       ) {
-        throw new Error(
-          'Location permission is required to confirm arrival.',
+        setError(
+          'Allow location access to confirm that you have arrived at the care location.',
         );
+        return;
       }
 
       const current =
@@ -277,9 +301,38 @@ export default function CaretakerActiveScreen() {
       await load();
     } catch (e: any) {
       setError(
-        e?.message ||
-          'We could not confirm your arrival.',
+        getUserErrorMessage(e, 'We could not confirm your arrival. Please try again.'),
       );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function withdrawFromBooking() {
+    if (!authSession?.accessToken || !activeAssignment || busy) return;
+    const reason = withdrawReason.trim();
+    if (reason.length < 3) {
+      setError('Please enter a reason of at least 3 characters before withdrawing from this booking.');
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      await withdrawCaretakerAssignment(
+        authSession.accessToken,
+        activeAssignment.id,
+        reason,
+      );
+      setWithdrawOpen(false);
+      setWithdrawReason('');
+      setLiveSession(null);
+      setActiveAssignment(null);
+      await load();
+    } catch (e: unknown) {
+      setError(getUserErrorMessage(
+        e,
+        'We could not withdraw you from this booking. Please try again.',
+      ));
     } finally {
       setBusy(false);
     }
@@ -296,7 +349,7 @@ export default function CaretakerActiveScreen() {
 
     if (!/^\d{4}$/.test(pin)) {
       setError(
-        'Enter the 4-digit PIN given to you by the client.',
+        'Enter the 4-digit verification code shown by the client.',
       );
 
       return;
@@ -317,8 +370,7 @@ export default function CaretakerActiveScreen() {
       await load();
     } catch (e: any) {
       setError(
-        e?.message ||
-          'The PIN could not be verified.',
+        getUserErrorMessage(e, 'We could not verify the code. Check the 4-digit verification code with the client and try again.'),
       );
     } finally {
       setBusy(false);
@@ -379,9 +431,57 @@ export default function CaretakerActiveScreen() {
       await load();
     } catch (e: any) {
       setError(
-        e?.message ||
-          'We could not update this activity.',
+        getUserErrorMessage(e, 'We could not update this activity. Please try again.'),
       );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function skipActivity() {
+    if (!authSession?.accessToken || !liveSession || !skipActivityId || busy) return;
+    if (skipReason.trim().length < 3) {
+      setError('Give a short reason for the skipped activity.');
+      return;
+    }
+    try {
+      setBusy(true);
+      setError(null);
+      await flagSessionActivity(
+        liveSession.id,
+        skipActivityId,
+        { reason: skipReason.trim() },
+      );
+      setSkipActivityId(null);
+      setSkipReason('');
+      await load();
+    } catch (e: any) {
+      setError(getUserErrorMessage(e, 'We could not record the skipped activity.'));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function reportIncident() {
+    if (!liveSession || !incidentDescription.trim() || busy) return;
+    if (incidentDescription.trim().length < 10) {
+      setError('Describe the incident in at least 10 characters.');
+      return;
+    }
+    try {
+      setBusy(true);
+      setError(null);
+      await reportSessionIncident({
+        sessionId: liveSession.id,
+        bookingId: liveSession.bookingId,
+        type: 'OTHER',
+        description: incidentDescription.trim(),
+        immediateActionTaken: undefined,
+      });
+      setIncidentDescription('');
+      setError('Incident reported to CareTake.');
+    } catch (e: any) {
+      setError(getUserErrorMessage(e, 'We could not report the incident. Please try again.'));
     } finally {
       setBusy(false);
     }
@@ -396,6 +496,14 @@ export default function CaretakerActiveScreen() {
       return;
     }
 
+    const unresolved = liveSession.activities.filter(
+      activity => !['COMPLETED', 'CANNOT_PERFORM', 'REMOVED'].includes(activity.status),
+    );
+    if (unresolved.length > 0) {
+      setError('Complete or skip every remaining activity before requesting completion.');
+      return;
+    }
+
     try {
       setBusy(true);
       setError(null);
@@ -403,14 +511,33 @@ export default function CaretakerActiveScreen() {
       await requestSessionFinish(
         authSession.accessToken,
         liveSession.id,
+        { notes: reportNotes.trim() || undefined },
       );
 
       await load();
     } catch (e: any) {
       setError(
-        e?.message ||
-          'We could not request completion.',
+        getUserErrorMessage(e, 'We could not submit your completion report. Please try again.'),
       );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function confirmPaymentReceived() {
+    if (!liveSession || busy) return;
+    const expected = Number(liveSession.booking.pricingSnapshot?.finalAmount ?? 0);
+    if (!Number.isFinite(expected) || expected <= 0) {
+      setError('The confirmed payment amount is not available. Please try again shortly.');
+      return;
+    }
+    try {
+      setBusy(true);
+      setError(null);
+      await confirmSessionPhysicalPaymentReceived(liveSession.id, expected);
+      await load();
+    } catch (e: unknown) {
+      setError(getUserErrorMessage(e, 'We could not confirm the payment received. Please try again.'));
     } finally {
       setBusy(false);
     }
@@ -467,12 +594,6 @@ export default function CaretakerActiveScreen() {
       .serviceLocation ??
     liveSession.booking
       .serviceLocation;
-
-  const operationalJourney =
-    activeAssignment?.booking
-      .transportJourneys?.[0] ??
-    null;
-
   return (
     <SafeAreaView style={styles.safe}>
       <ScrollView
@@ -480,19 +601,23 @@ export default function CaretakerActiveScreen() {
           styles.scroll
         }
       >
-        <Text style={styles.title}>
-          Active Session
-        </Text>
-
-        <Text style={styles.eyebrow}>
-          {statusLabel(
-            liveSession.status,
-          )}
-        </Text>
-
-        <Text style={styles.code}>
-          {liveSession.publicCode}
-        </Text>
+        <View style={styles.activeHeader}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Back to CareTake"
+            onPress={() => router.replace('/(caretaker)/caretake')}
+            style={styles.backButton}
+          >
+            <Text style={styles.backButtonText}>‹ CareTake</Text>
+          </Pressable>
+          <View style={styles.activeHeaderCopy}>
+            <Text style={styles.title}>Active Care</Text>
+            <Text style={styles.eyebrow}>
+              {statusLabel(liveSession.status)}
+            </Text>
+            <Text style={styles.code}>{liveSession.publicCode}</Text>
+          </View>
+        </View>
 
         {error ? (
           <View style={styles.errorBox}>
@@ -524,9 +649,7 @@ export default function CaretakerActiveScreen() {
             </Text>
 
             <Text style={styles.mapPrivacy}>
-              Exact destination is available
-              because this assignment is
-              confirmed.
+              This is the confirmed care location for this assignment.
             </Text>
           </View>
 
@@ -546,115 +669,12 @@ export default function CaretakerActiveScreen() {
           </Pressable>
         </View>
 
-        {operationalJourney ? (
-          <View style={styles.routeCard}>
-            <View style={styles.routeHeader}>
-              <View style={styles.routeHeaderCopy}>
-                <Text style={styles.routeEyebrow}>
-                  RECOMMENDED JOURNEY
-                </Text>
-
-                <Text style={styles.routeTitle}>
-                  {formatJourneyModes(
-                    operationalJourney.legs,
-                  )}
-                </Text>
-              </View>
-
-              <Text style={styles.routeEta}>
-                {formatDuration(
-                  operationalJourney
-                    .totalDurationSeconds,
-                )}
-              </Text>
-            </View>
-
-            <View style={styles.routeMetrics}>
-              <Text style={styles.routeMetric}>
-                {formatDistance(
-                  operationalJourney
-                    .totalDistanceMeters,
-                )}
-              </Text>
-
-              <Text style={styles.routeMetricDot}>
-                •
-              </Text>
-
-              <Text style={styles.routeMetric}>
-                {operationalJourney.transferCount ===
-                0
-                  ? 'No transfers'
-                  : operationalJourney.transferCount ===
-                      1
-                    ? '1 transfer'
-                    : `${operationalJourney.transferCount} transfers`}
-              </Text>
-            </View>
-
-            {operationalJourney.legs.map(
-              (leg) => (
-                <View
-                  key={leg.id}
-                  style={styles.routeLeg}
-                >
-                  <View style={styles.routeLegBadge}>
-                    <Text
-                      style={
-                        styles.routeLegBadgeText
-                      }
-                    >
-                      {leg.sequence}
-                    </Text>
-                  </View>
-
-                  <View style={styles.routeLegCopy}>
-                    <Text
-                      style={
-                        styles.routeLegTitle
-                      }
-                    >
-                      {transportModeLabel(
-                        leg.mode,
-                      )}
-                    </Text>
-
-                    <Text
-                      style={
-                        styles.routeLegMeta
-                      }
-                    >
-                      {formatDistance(
-                        leg.distanceMeters,
-                      )}
-                      {'  •  '}
-                      {formatDuration(
-                        leg.durationSeconds,
-                      )}
-                    </Text>
-                  </View>
-                </View>
-              ),
-            )}
-
-            <Text style={styles.routeNote}>
-              This route uses the exact confirmed
-              destination. It does not change the
-              client&apos;s accepted transport charge.
-            </Text>
-          </View>
-        ) : (
-          <View style={styles.infoBox}>
-            <Text style={styles.infoTitle}>
-              Route guidance unavailable
-            </Text>
-
-            <Text style={styles.infoBody}>
-              You can still use Directions to navigate
-              to the exact confirmed service location.
-            </Text>
-          </View>
-        )}
+        <View style={styles.infoBox}>
+          <Text style={styles.infoTitle}>Navigate to the client</Text>
+          <Text style={styles.infoBody}>
+            Use Directions to open the exact confirmed care location in Google Maps.
+          </Text>
+        </View>
 
         <View style={styles.detailsCard}>
           <Row
@@ -693,7 +713,7 @@ export default function CaretakerActiveScreen() {
             {busy ? (
               <ActivityIndicator
                 color={
-                  theme.colors.midnight
+                  theme.colors.background
                 }
               />
             ) : (
@@ -742,8 +762,7 @@ export default function CaretakerActiveScreen() {
               {busy ? (
                 <ActivityIndicator
                   color={
-                    theme.colors
-                      .midnight
+                    theme.colors.background
                   }
                 />
               ) : (
@@ -759,16 +778,30 @@ export default function CaretakerActiveScreen() {
           </>
         ) : null}
 
+        {['UPCOMING', 'CT_EN_ROUTE', 'CT_ARRIVED'].includes(liveSession.status) ? (
+          <Pressable
+            disabled={busy}
+            onPress={() => {
+              setWithdrawReason('');
+              setError(null);
+              setWithdrawOpen(true);
+            }}
+            style={styles.withdrawButton}
+          >
+            <Text style={styles.withdrawButtonText}>Withdraw from Booking</Text>
+          </Pressable>
+        ) : null}
+
         {liveSession.status ===
         'CT_ARRIVED' ? (
           <View style={styles.pinCard}>
             <Text style={styles.pinTitle}>
-              Enter the Client PIN
+              Enter the Client Verification Code
             </Text>
 
             <Text style={styles.pinBody}>
               Ask the client for the
-              4-digit PIN shown on their
+              4-digit verification code shown on their
               phone.
             </Text>
 
@@ -785,7 +818,7 @@ export default function CaretakerActiveScreen() {
               maxLength={4}
               placeholder="••••"
               placeholderTextColor={
-                theme.colors.muted
+                theme.colors.textSecondary
               }
               style={styles.pinInput}
             />
@@ -828,22 +861,13 @@ export default function CaretakerActiveScreen() {
               </Text>
 
               <Text style={styles.timer}>
-                {elapsedTime(
-                  liveSession.startedAt,
-                )}
+                {bookedTimeRemaining(liveSession.scheduledEndAt)}
               </Text>
 
-              <Text
-                style={
-                  styles.timerCaption
-                }
-              >
-                Started{' '}
-                {liveSession.startedAt
-                  ? formatTime(
-                      liveSession.startedAt,
-                    )
-                  : '—'}
+              <Text style={styles.timerCaption}>
+                {new Date(liveSession.scheduledEndAt).getTime() <= Date.now()
+                  ? 'Booked time ended. Care continues until completion is confirmed.'
+                  : `Booked until ${formatTime(liveSession.scheduledEndAt)}`}
               </Text>
             </View>
 
@@ -890,6 +914,25 @@ export default function CaretakerActiveScreen() {
                   </View>
 
                   {activity.status ===
+                  'REQUIRES_REVIEW' ? (
+                    <Pressable
+                      disabled={busy}
+                      onPress={() =>
+                        void updateActivity(
+                          activity.id,
+                          'start',
+                        )
+                      }
+                      accessibilityRole="button"
+                      accessibilityLabel={`Accept and start ${activity.title}`}
+                    >
+                      <Text style={styles.activityAction}>
+                        Accept & Start
+                      </Text>
+                    </Pressable>
+                  ) : null}
+
+                  {activity.status ===
                   'PENDING' ? (
                     <Pressable
                       disabled={busy}
@@ -908,6 +951,20 @@ export default function CaretakerActiveScreen() {
                       >
                         Start
                       </Text>
+                    </Pressable>
+                  ) : null}
+
+                  {!['COMPLETED', 'CANNOT_PERFORM', 'REMOVED'].includes(activity.status) ? (
+                    <Pressable
+                      disabled={busy}
+                      accessibilityRole="button"
+                      accessibilityLabel="Unable to complete this activity"
+                      onPress={() => {
+                        setSkipActivityId(activity.id);
+                        setSkipReason('');
+                      }}
+                    >
+                      <Text style={styles.skipAction}>Unable to Complete</Text>
                     </Pressable>
                   ) : null}
 
@@ -935,8 +992,55 @@ export default function CaretakerActiveScreen() {
                 </View>
               ))}
 
+            {skipActivityId ? (
+              <View style={styles.reportBox}>
+                <Text style={styles.infoTitle}>Why can this activity not be completed?</Text>
+                <TextInput
+                  value={skipReason}
+                  onChangeText={setSkipReason}
+                  placeholder="Explain why this activity cannot be completed"
+                  placeholderTextColor={theme.colors.textSecondary}
+                  multiline
+                  style={styles.reportInput}
+                />
+                <Pressable disabled={busy} onPress={() => void skipActivity()} style={styles.secondaryAction}>
+                  <Text style={styles.secondaryActionText}>Save Reason</Text>
+                </Pressable>
+              </View>
+            ) : null}
+
+            <View style={styles.reportBox}>
+              <Text style={styles.infoTitle}>CareTaker report</Text>
+              <Text style={styles.infoBody}>
+                Complete or mark every activity you could not perform before submitting your care report. The actual end time is recorded when you submit it.
+              </Text>
+              <TextInput
+                value={reportNotes}
+                onChangeText={setReportNotes}
+                placeholder="Optional completion notes"
+                placeholderTextColor={theme.colors.textSecondary}
+                multiline
+                style={styles.reportInput}
+              />
+              <TextInput
+                value={incidentDescription}
+                onChangeText={setIncidentDescription}
+                placeholder="Incident description (only if something happened)"
+                placeholderTextColor={theme.colors.textSecondary}
+                multiline
+                style={styles.reportInput}
+              />
+              {incidentDescription.trim() ? (
+                <Pressable disabled={busy} onPress={() => void reportIncident()} style={styles.incidentButton}>
+                  <Text style={styles.incidentText}>Report Incident</Text>
+                </Pressable>
+              ) : null}
+            </View>
+
             <Pressable
               disabled={busy}
+              accessibilityRole="button"
+              accessibilityLabel="Request completion"
               onPress={() =>
                 void finish()
               }
@@ -947,7 +1051,7 @@ export default function CaretakerActiveScreen() {
                   styles.finishText
                 }
               >
-                Request Completion
+                Submit Care Report
               </Text>
             </Pressable>
           </>
@@ -961,94 +1065,70 @@ export default function CaretakerActiveScreen() {
             </Text>
 
             <Text style={styles.infoBody}>
-              Your work timer has stopped.
-              The client can now confirm
-              completion. The session will
-              also complete automatically
-              if no action is taken.
+              Your care report has been submitted and the actual end time is recorded.
+              The client can confirm completion now. If no problem is reported,
+              completion is confirmed automatically after the 10-minute grace period.
             </Text>
           </View>
         ) : null}
+
+        {liveSession.status === 'COMPLETION_CONFIRMED' ? (
+          <View style={styles.infoBox}>
+            <Text style={styles.infoTitle}>Payment</Text>
+            <Text style={styles.infoBody}>
+              Collect the full confirmed amount directly from the client. Tap Payment Received only after you physically receive the payment.
+            </Text>
+            <Text style={styles.infoBody}>
+              Confirmed amount: {liveSession.booking.pricingSnapshot?.currency ?? 'UGX'} {Number(liveSession.booking.pricingSnapshot?.finalAmount ?? 0).toLocaleString()}
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Confirm physical payment received"
+              disabled={busy}
+              onPress={() => void confirmPaymentReceived()}
+              style={[styles.primary, busy && styles.disabled]}
+            >
+              <Text style={styles.primaryText}>Payment Received</Text>
+            </Pressable>
+          </View>
+        ) : null}
+
+        <Modal
+          visible={withdrawOpen}
+          transparent
+          animationType="fade"
+          onRequestClose={() => !busy && setWithdrawOpen(false)}
+        >
+          <View style={styles.withdrawBackdrop}>
+            <View style={styles.withdrawCard}>
+              <Text style={styles.withdrawTitle}>Withdraw from Booking</Text>
+              <Text style={styles.withdrawBody}>
+                You may withdraw before the client's verification code is confirmed. CareTake will immediately search for another eligible caretaker.
+              </Text>
+              <TextInput
+                value={withdrawReason}
+                onChangeText={setWithdrawReason}
+                editable={!busy}
+                multiline
+                maxLength={500}
+                placeholder="Reason for withdrawing"
+                placeholderTextColor={theme.colors.textSecondary}
+                style={styles.withdrawInput}
+              />
+              <Pressable disabled={busy} onPress={() => void withdrawFromBooking()} style={styles.withdrawDanger}>
+                <Text style={styles.withdrawDangerText}>{busy ? 'Withdrawing…' : 'Confirm Withdrawal'}</Text>
+              </Pressable>
+              <Pressable disabled={busy} onPress={() => setWithdrawOpen(false)} style={styles.secondary}>
+                <Text style={styles.secondaryText}>Keep Booking</Text>
+              </Pressable>
+            </View>
+          </View>
+        </Modal>
       </ScrollView>
     </SafeAreaView>
   );
 }
 
-
-function transportModeLabel(
-  mode: string,
-) {
-  switch (mode) {
-    case 'WALK':
-      return 'Walk';
-
-    case 'BODA':
-      return 'Boda';
-
-    case 'PUBLIC_TAXI':
-      return 'Public Taxi';
-
-    case 'OWN_TRANSPORT':
-      return 'Own Transport';
-
-    default:
-      return mode;
-  }
-}
-
-function formatJourneyModes(
-  legs: Array<{ mode: string }>,
-) {
-  if (legs.length === 0) {
-    return 'Route ready';
-  }
-
-  return legs
-    .map((leg) =>
-      transportModeLabel(
-        leg.mode,
-      ),
-    )
-    .join(' → ');
-}
-
-function formatDistance(
-  meters: number,
-) {
-  if (meters < 1000) {
-    return `${Math.max(
-      0,
-      Math.round(meters),
-    )} m`;
-  }
-
-  return `${(
-    meters / 1000
-  ).toFixed(1)} km`;
-}
-
-function formatDuration(
-  seconds: number,
-) {
-  const minutes = Math.max(
-    1,
-    Math.round(seconds / 60),
-  );
-
-  if (minutes < 60) {
-    return `${minutes} min`;
-  }
-
-  const hours =
-    Math.floor(minutes / 60);
-
-  const remaining =
-    minutes % 60;
-
-  return remaining === 0
-    ? `${hours} hr`
-    : `${hours} hr ${remaining} min`;
-}
 
 function Row({
   label,
@@ -1089,6 +1169,9 @@ function statusLabel(
     case 'COMPLETION_REQUESTED':
       return 'FINISHING';
 
+    case 'COMPLETION_CONFIRMED':
+      return 'AWAITING PAYMENT';
+
     default:
       return status;
   }
@@ -1111,7 +1194,7 @@ function activityLabel(
       return 'Cannot perform';
 
     case 'REQUIRES_REVIEW':
-      return 'Needs review';
+      return 'Waiting for caretaker approval';
 
     default:
       return status;
@@ -1143,55 +1226,34 @@ function formatTime(
     });
 }
 
-function elapsedTime(
-  startedAt?: string | null,
-) {
-  if (!startedAt) {
-    return '00:00:00';
-  }
-
-  const seconds = Math.max(
+function bookedTimeRemaining(scheduledEndAt: string) {
+  const remainingSeconds = Math.max(
     0,
-    Math.floor(
-      (
-        Date.now() -
-        new Date(
-          startedAt,
-        ).getTime()
-      ) / 1000,
+    Math.ceil(
+      (new Date(scheduledEndAt).getTime() - Date.now()) / 1000,
     ),
   );
 
-  const hours = Math.floor(
-    seconds / 3600,
-  );
+  if (remainingSeconds === 0) {
+    return 'Booked time ended';
+  }
 
-  const minutes = Math.floor(
-    (seconds % 3600) / 60,
-  );
+  const hours = Math.floor(remainingSeconds / 3600);
+  const minutes = Math.floor((remainingSeconds % 3600) / 60);
+  const seconds = remainingSeconds % 60;
 
-  const remaining =
-    seconds % 60;
-
-  return [
-    hours,
-    minutes,
-    remaining,
-  ]
-    .map((value) =>
-      String(value).padStart(
-        2,
-        '0',
-      ),
-    )
+  return [hours, minutes, seconds]
+    .map(value => String(value).padStart(2, '0'))
     .join(':');
 }
 
 const styles = StyleSheet.create({
+  secondary: { minHeight: 48, borderRadius: 14, borderWidth: 1, borderColor: theme.colors.border, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 16 },
+  secondaryText: {...careTypography.button, color: theme.colors.text},
   safe: {
     flex: 1,
     backgroundColor:
-      theme.colors.midnight,
+      theme.colors.background,
   },
 
   screen: {
@@ -1199,30 +1261,51 @@ const styles = StyleSheet.create({
     padding: 20,
   },
 
+  activeHeader: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 12,
+  },
+
+  activeHeaderCopy: {
+    flex: 1,
+  },
+
+  backButton: {
+    minHeight: 38,
+    paddingHorizontal: 11,
+    borderRadius: 19,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: theme.colors.primarySoft,
+  },
+
+  backButtonText: {
+    ...careTypography.button,
+    color: theme.colors.primary,
+  },
+
   scroll: {
     padding: 20,
-    paddingBottom: 50,
+    paddingBottom: 80,
   },
 
   title: {
-    color: theme.colors.white,
-    fontSize: 28,
-    fontWeight: '800',
+    ...careTypography.headline,
+    color: theme.colors.text,
   },
 
   eyebrow: {
+    ...careTypography.label,
     marginTop: 8,
     color:
       theme.colors.primaryLight,
-    fontSize: 10,
-    fontWeight: '900',
-    letterSpacing: 1.4,
   },
 
   code: {
+    ...careTypography.label,
     marginTop: 4,
-    color: theme.colors.muted,
-    fontSize: 11,
+    color: theme.colors.textSecondary,
   },
 
   center: {
@@ -1234,7 +1317,7 @@ const styles = StyleSheet.create({
 
   loadingText: {
     marginTop: 10,
-    color: theme.colors.muted,
+    color: theme.colors.textSecondary,
   },
 
   circle: {
@@ -1244,31 +1327,30 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor:
-      'rgba(35,169,189,0.12)',
+      theme.colors.primarySoft,
     borderWidth: 1,
     borderColor:
       theme.colors.primaryDark,
   },
 
   dot: {
+    ...careTypography.body,
     color:
       theme.colors.primaryLight,
-    fontSize: 40,
   },
 
   emptyTitle: {
+    ...careTypography.headline,
     marginTop: 16,
-    color: theme.colors.white,
-    fontSize: 18,
-    fontWeight: '800',
+    color: theme.colors.text,
   },
 
   emptyBody: {
+    ...careTypography.body,
     marginTop: 8,
     maxWidth: 320,
-    color: theme.colors.muted,
+    color: theme.colors.textSecondary,
     textAlign: 'center',
-    lineHeight: 21,
   },
 
   errorBox: {
@@ -1276,16 +1358,15 @@ const styles = StyleSheet.create({
     padding: 14,
     borderRadius: 14,
     backgroundColor:
-      'rgba(231,76,60,.08)',
+      theme.colors.dangerSoft,
     borderWidth: 1,
     borderColor:
-      'rgba(231,76,60,.4)',
+      theme.colors.danger,
   },
 
   error: {
-    color: '#FF9C91',
-    fontSize: 12,
-    lineHeight: 18,
+    ...careTypography.body,
+    color: theme.colors.danger,
   },
 
   mapCard: {
@@ -1293,7 +1374,7 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
     borderRadius: 22,
     backgroundColor:
-      theme.colors.onyx,
+      theme.colors.surface,
     borderWidth: 1,
     borderColor:
       theme.colors.primaryDark,
@@ -1305,7 +1386,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     padding: 22,
     backgroundColor:
-      'rgba(35,169,189,.06)',
+      theme.colors.primarySoft,
   },
 
   destinationPin: {
@@ -1319,30 +1400,29 @@ const styles = StyleSheet.create({
   },
 
   destinationPinText: {
-    color: theme.colors.error,
-    fontSize: 24,
+    ...careTypography.body,
+    color: theme.colors.danger,
   },
 
   mapTitle: {
+    ...careTypography.headline,
     marginTop: 12,
-    color: theme.colors.white,
-    fontSize: 15,
-    fontWeight: '800',
+    color: theme.colors.text,
   },
 
   mapAddress: {
+    ...careTypography.body,
     marginTop: 5,
     maxWidth: 300,
     color:
       theme.colors.textSecondary,
-    fontSize: 12,
     textAlign: 'center',
   },
 
   mapPrivacy: {
+    ...careTypography.body,
     marginTop: 8,
-    color: theme.colors.muted,
-    fontSize: 10,
+    color: theme.colors.textSecondary,
     textAlign: 'center',
   },
 
@@ -1355,9 +1435,9 @@ const styles = StyleSheet.create({
   },
 
   directionsText: {
+    ...careTypography.body,
     color:
-      theme.colors.midnight,
-    fontWeight: '900',
+      theme.colors.background,
   },
 
 
@@ -1366,7 +1446,7 @@ const styles = StyleSheet.create({
     padding: 18,
     borderRadius: 18,
     backgroundColor:
-      theme.colors.card,
+      theme.colors.surface,
     borderWidth: 1,
     borderColor:
       theme.colors.border,
@@ -1382,26 +1462,22 @@ const styles = StyleSheet.create({
   },
 
   routeEyebrow: {
+    ...careTypography.label,
     color:
       theme.colors.primaryLight,
-    fontSize: 9,
-    fontWeight: '900',
-    letterSpacing: 1.2,
   },
 
   routeTitle: {
+    ...careTypography.headline,
     marginTop: 5,
-    color: theme.colors.white,
-    fontSize: 15,
-    fontWeight: '800',
+    color: theme.colors.text,
   },
 
   routeEta: {
+    ...careTypography.body,
     marginLeft: 14,
     color:
       theme.colors.primaryLight,
-    fontSize: 15,
-    fontWeight: '900',
   },
 
   routeMetrics: {
@@ -1411,14 +1487,14 @@ const styles = StyleSheet.create({
   },
 
   routeMetric: {
-    color: theme.colors.muted,
-    fontSize: 11,
+    ...careTypography.body,
+    color: theme.colors.textSecondary,
   },
 
   routeMetricDot: {
+    ...careTypography.body,
     marginHorizontal: 8,
-    color: theme.colors.muted,
-    fontSize: 10,
+    color: theme.colors.textSecondary,
   },
 
   routeLeg: {
@@ -1434,14 +1510,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor:
-      'rgba(35,169,189,.12)',
+      theme.colors.primarySoft,
   },
 
   routeLegBadgeText: {
+    ...careTypography.label,
     color:
       theme.colors.primaryLight,
-    fontSize: 11,
-    fontWeight: '900',
   },
 
   routeLegCopy: {
@@ -1450,23 +1525,21 @@ const styles = StyleSheet.create({
   },
 
   routeLegTitle: {
+    ...careTypography.headline,
     color:
       theme.colors.textSecondary,
-    fontSize: 12,
-    fontWeight: '800',
   },
 
   routeLegMeta: {
+    ...careTypography.caption,
     marginTop: 2,
-    color: theme.colors.muted,
-    fontSize: 10,
+    color: theme.colors.textSecondary,
   },
 
   routeNote: {
+    ...careTypography.body,
     marginTop: 14,
-    color: theme.colors.muted,
-    fontSize: 10,
-    lineHeight: 15,
+    color: theme.colors.textSecondary,
   },
 
   detailsCard: {
@@ -1474,7 +1547,7 @@ const styles = StyleSheet.create({
     padding: 18,
     borderRadius: 18,
     backgroundColor:
-      theme.colors.card,
+      theme.colors.surface,
     borderWidth: 1,
     borderColor:
       theme.colors.border,
@@ -1486,17 +1559,16 @@ const styles = StyleSheet.create({
   },
 
   rowLabel: {
+    ...careTypography.label,
     width: 70,
-    color: theme.colors.muted,
-    fontSize: 11,
+    color: theme.colors.textSecondary,
   },
 
   rowValue: {
+    ...careTypography.body,
     flex: 1,
     color:
       theme.colors.textSecondary,
-    fontSize: 12,
-    fontWeight: '600',
   },
 
   primary: {
@@ -1510,10 +1582,9 @@ const styles = StyleSheet.create({
   },
 
   primaryText: {
+    ...careTypography.button,
     color:
-      theme.colors.midnight,
-    fontSize: 14,
-    fontWeight: '900',
+      theme.colors.background,
   },
 
   infoBox: {
@@ -1521,23 +1592,21 @@ const styles = StyleSheet.create({
     padding: 16,
     borderRadius: 17,
     backgroundColor:
-      'rgba(35,169,189,.08)',
+      theme.colors.primarySoft,
     borderWidth: 1,
     borderColor:
-      'rgba(35,169,189,.25)',
+      theme.colors.border,
   },
 
   infoTitle: {
-    color: theme.colors.white,
-    fontSize: 14,
-    fontWeight: '800',
+    ...careTypography.headline,
+    color: theme.colors.text,
   },
 
   infoBody: {
+    ...careTypography.body,
     marginTop: 6,
-    color: theme.colors.muted,
-    fontSize: 12,
-    lineHeight: 18,
+    color: theme.colors.textSecondary,
   },
 
   pinCard: {
@@ -1545,40 +1614,36 @@ const styles = StyleSheet.create({
     padding: 18,
     borderRadius: 20,
     backgroundColor:
-      theme.colors.onyx,
+      theme.colors.surface,
     borderWidth: 1,
     borderColor:
       theme.colors.primaryDark,
   },
 
   pinTitle: {
-    color: theme.colors.white,
-    fontSize: 18,
-    fontWeight: '800',
+    ...careTypography.headline,
+    color: theme.colors.text,
   },
 
   pinBody: {
+    ...careTypography.body,
     marginTop: 7,
-    color: theme.colors.muted,
-    fontSize: 12,
-    lineHeight: 18,
+    color: theme.colors.textSecondary,
   },
 
   pinInput: {
+    ...careTypography.body,
     marginTop: 18,
     minHeight: 62,
     borderRadius: 15,
     paddingHorizontal: 18,
-    color: theme.colors.white,
+    color: theme.colors.text,
     backgroundColor:
-      theme.colors.card,
+      theme.colors.surface,
     borderWidth: 1,
     borderColor:
       theme.colors.border,
-    fontSize: 28,
-    fontWeight: '900',
     textAlign: 'center',
-    letterSpacing: 14,
   },
 
   disabled: {
@@ -1591,38 +1656,34 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     borderRadius: 20,
     backgroundColor:
-      'rgba(46,204,113,.07)',
+      theme.colors.successSoft,
     borderWidth: 1,
     borderColor:
-      'rgba(46,204,113,.30)',
+      theme.colors.success,
   },
 
   timerLabel: {
+    ...careTypography.label,
     color: theme.colors.success,
-    fontSize: 10,
-    fontWeight: '900',
-    letterSpacing: 1.3,
   },
 
   timer: {
+    ...careTypography.caption,
     marginTop: 8,
     color: theme.colors.success,
-    fontSize: 33,
-    fontWeight: '900',
   },
 
   timerCaption: {
+    ...careTypography.caption,
     marginTop: 4,
-    color: theme.colors.muted,
-    fontSize: 11,
+    color: theme.colors.textSecondary,
   },
 
   sectionTitle: {
+    ...careTypography.headline,
     marginTop: 24,
     marginBottom: 10,
-    color: theme.colors.white,
-    fontSize: 17,
-    fontWeight: '800',
+    color: theme.colors.text,
   },
 
   activityCard: {
@@ -1633,7 +1694,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor:
-      theme.colors.card,
+      theme.colors.surface,
     borderWidth: 1,
     borderColor:
       theme.colors.border,
@@ -1644,23 +1705,21 @@ const styles = StyleSheet.create({
   },
 
   activityTitle: {
-    color: theme.colors.white,
-    fontSize: 13,
-    fontWeight: '700',
+    ...careTypography.headline,
+    color: theme.colors.text,
   },
 
   activityStatus: {
+    ...careTypography.label,
     marginTop: 4,
-    color: theme.colors.muted,
-    fontSize: 10,
+    color: theme.colors.textSecondary,
   },
 
   activityAction: {
+    ...careTypography.button,
     marginLeft: 12,
     color:
       theme.colors.primaryLight,
-    fontSize: 12,
-    fontWeight: '800',
   },
 
   finishButton: {
@@ -1669,14 +1728,85 @@ const styles = StyleSheet.create({
     borderRadius: 15,
     alignItems: 'center',
     justifyContent: 'center',
-    borderWidth: 1,
-    borderColor:
-      theme.colors.error,
+    backgroundColor: theme.colors.primary,
   },
 
   finishText: {
-    color: theme.colors.error,
-    fontSize: 14,
-    fontWeight: '900',
+    ...careTypography.body,
+    color: '#FFFFFF',
   },
+
+  skipAction: {
+    ...careTypography.button,
+    color: theme.colors.warning,
+    marginRight: 12,
+  },
+  reportBox: {
+    marginTop: 16,
+    padding: 14,
+    borderRadius: 16,
+    backgroundColor: theme.colors.surface,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+  },
+  reportInput: {
+    minHeight: 72,
+    marginTop: 10,
+    padding: 12,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    color: theme.colors.text,
+    textAlignVertical: 'top',
+  },
+  secondaryAction: {
+    minHeight: 44,
+    marginTop: 10,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: theme.colors.primary,
+  },
+  secondaryActionText: {
+    ...careTypography.button,
+    color: theme.colors.primary,
+  },
+  incidentButton: {
+    minHeight: 44,
+    marginTop: 10,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#FDECEF',
+  },
+  incidentText: {
+    ...careTypography.body,
+    color: '#D95568',
+  },
+
+  withdrawButton: {
+    minHeight: 48, borderRadius: 14, borderWidth: 1,
+    borderColor: theme.colors.danger, alignItems: 'center', justifyContent: 'center',
+  },
+  withdrawButtonText: {...careTypography.button, color: theme.colors.danger},
+  withdrawBackdrop: {
+    flex: 1, backgroundColor: 'rgba(21,21,33,0.35)', justifyContent: 'center', padding: 20,
+  },
+  withdrawCard: {
+    backgroundColor: theme.colors.surface, borderRadius: 22, borderWidth: 1,
+    borderColor: theme.colors.border, padding: 18, gap: 14,
+  },
+  withdrawTitle: {...careTypography.headline, color: theme.colors.text},
+  withdrawBody: {...careTypography.body, color: theme.colors.textSecondary},
+  withdrawInput: {
+    minHeight: 110, borderWidth: 1, borderColor: theme.colors.border,
+    borderRadius: 14, padding: 14, color: theme.colors.text,
+    backgroundColor: theme.colors.background, textAlignVertical: 'top',
+  },
+  withdrawDanger: {
+    minHeight: 50, borderRadius: 14, backgroundColor: theme.colors.danger,
+    alignItems: 'center', justifyContent: 'center',
+  },
+  withdrawDangerText: {...careTypography.body, color: '#fff'},
 });

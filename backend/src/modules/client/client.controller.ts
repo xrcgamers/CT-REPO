@@ -6,6 +6,7 @@ import {
   Param,
   Patch,
   Post,
+  Put,
   Req,
   UseGuards,
   Query,
@@ -153,4 +154,45 @@ findNearbyCaretakers(
       dto.longitude,
     );
 }
+
+  @Get('favourite-caretakers')
+  listFavouriteCaretakers(
+    @Req() req: AuthenticatedRequest,
+  ) {
+    return this.clientService.listFavouriteCaretakers(
+      req.user.id,
+    );
+  }
+
+  @Put('favourite-caretakers/:caretakerId')
+  favouriteCaretaker(
+    @Req() req: AuthenticatedRequest,
+    @Param('caretakerId') caretakerId: string,
+  ) {
+    return this.clientService.favouriteCaretaker(
+      req.user.id,
+      caretakerId,
+    );
+  }
+
+  @Delete('favourite-caretakers/:caretakerId')
+  removeFavouriteCaretaker(
+    @Req() req: AuthenticatedRequest,
+    @Param('caretakerId') caretakerId: string,
+  ) {
+    return this.clientService.removeFavouriteCaretaker(
+      req.user.id,
+      caretakerId,
+    );
+  }
+
+  @Get('care-again')
+  getCareAgain(
+    @Req() req: AuthenticatedRequest,
+  ) {
+    return this.clientService.getCareAgain(
+      req.user.id,
+    );
+  }
+
 }

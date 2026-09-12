@@ -76,10 +76,10 @@ export interface CreateBookingPayload {
   serviceType: ServiceType;
   bookingMode: BookingMode;
   careRecipientId?: string;
+  preferredCaretakerId?: string;
   serviceLocationId: string;
   requestedStartAt?: string;
   requestedDurationHours: number;
-  preferredCaretakerId?: string;
   activityNames?: string[];
   notes?: string;
 }
@@ -94,6 +94,8 @@ export interface NearbyCaretaker {
   totalJobs: number;
   yearsOfExperience?: number | null;
   professionalBio?: string | null;
+  availabilityStatus?: 'AVAILABLE';
+  verificationStatus?: 'CARETAKE_APPROVED';
   distanceMeters: number;
   distanceLabel: string;
   approximateLocation?: {

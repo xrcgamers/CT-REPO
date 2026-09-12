@@ -1,4 +1,6 @@
-import { useEffect, useMemo, useState } from 'react';
+import {
+  useState,
+} from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -8,712 +10,814 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import {
+  router,
+} from 'expo-router';
 
-import { useAuth } from '@/context/auth-context';
-import { theme } from '@/lib/theme';
+import {
+  useAuth,
+} from '@/context/auth-context';
+import {
+  mobileTheme as theme,
+} from '@/design';
+import {
+  completePhonePasswordChange,
+  startPhonePasswordChange,
+  verifyPhonePasswordChange,
+} from '@/lib/account-security-api';
+import {
+  getUserErrorMessage,
+} from '@/lib/user-error';
 
-function normalizeUgandanPhone(value: string): string | null {
-  const phone = value
-    .trim()
-    .replace(/[\s()-]/g, '');
+type AccountItem = {
+  title: string;
+  detail: string;
+  route:
+    | '/(client)/profile'
+    | '/(client)/recipients'
+    | '/(client)/locations'
+    | '/(client)/accessibility'
+    | '/(client)/safety'
+    | '/(client)/about';
+};
 
-  if (/^07\d{8}$/.test(phone)) {
-    return `+256${phone.slice(1)}`;
-  }
-
-  if (/^\+2567\d{8}$/.test(phone)) {
-    return phone;
-  }
-
-  return null;
-}
+const accountItems:
+  AccountItem[] = [
+    {
+      title: 'Profile',
+      detail:
+        'Your name and contact information.',
+      route: '/(client)/profile',
+    },
+    {
+      title: 'Care recipients',
+      detail:
+        'People you arrange care for.',
+      route: '/(client)/recipients',
+    },
+    {
+      title: 'Saved locations',
+      detail:
+        'Places you commonly use for care.',
+      route: '/(client)/locations',
+    },
+    {
+      title: 'Accessibility',
+      detail:
+        'Text, contrast, motion and assistive preferences.',
+      route:
+        '/(client)/accessibility',
+    },
+    {
+      title: 'Safety Center',
+      detail:
+        'Review problem reports and safety incidents.',
+      route: '/(client)/safety',
+    },
+    {
+      title: 'About CareTake',
+      detail:
+        'Understand the services and care scope.',
+      route: '/(client)/about',
+    },
+  ];
 
 export default function AccountScreen() {
   const {
     session,
     signOut,
-    updateProfile,
   } = useAuth();
 
-  const user = session?.user;
+  const user =
+    session?.user as any;
 
-  const [firstName, setFirstName] =
-    useState(user?.firstName ?? '');
-  const [lastName, setLastName] =
-    useState(user?.lastName ?? '');
-  const [phone, setPhone] =
-    useState(user?.phone ?? '');
+  const [
+    securityOpen,
+    setSecurityOpen,
+  ] = useState(false);
 
-  const [saving, setSaving] =
+  const [step, setStep] =
+    useState<
+      'idle' | 'code' | 'password'
+    >('idle');
+
+  const [code, setCode] =
+    useState('');
+
+  const [token, setToken] =
+    useState('');
+
+  const [password, setPassword] =
+    useState('');
+
+  const [confirm, setConfirm] =
+    useState('');
+
+  const [busy, setBusy] =
     useState(false);
+
+  const [message, setMessage] =
+    useState('');
+
   const [error, setError] =
-    useState<string | null>(null);
-  const [success, setSuccess] =
-    useState<string | null>(null);
+    useState('');
 
-  useEffect(() => {
-    setFirstName(user?.firstName ?? '');
-    setLastName(user?.lastName ?? '');
-    setPhone(user?.phone ?? '');
-  }, [
-    user?.firstName,
-    user?.lastName,
-    user?.phone,
-  ]);
-
-  const normalizedPhone =
-    useMemo(
-      () =>
-        phone.trim()
-          ? normalizeUgandanPhone(phone)
-          : null,
-      [phone],
-    );
-
-  const changed =
-    firstName.trim() !==
-      (user?.firstName ?? '') ||
-    lastName.trim() !==
-      (user?.lastName ?? '') ||
-    (normalizedPhone ??
-      phone.trim()) !==
-      (user?.phone ?? '');
-
-  async function save() {
-    if (saving) return;
-
-    const cleanFirstName =
-      firstName.trim();
-    const cleanLastName =
-      lastName.trim();
-
-    if (!cleanFirstName) {
-      setError(
-        'Enter your first name.',
-      );
-      return;
-    }
-
-    if (!cleanLastName) {
-      setError(
-        'Enter your last name.',
-      );
-      return;
-    }
-
-    if (!phone.trim()) {
-      setError(
-        'Add a phone number before booking care.',
-      );
-      return;
-    }
-
-    const cleanPhone =
-      normalizeUgandanPhone(phone);
-
-    if (!cleanPhone) {
-      setError(
-        'Enter a Uganda phone number as 07XXXXXXXX or +2567XXXXXXXX.',
-      );
-      return;
-    }
-
-    setSaving(true);
-    setError(null);
-    setSuccess(null);
+  async function start() {
+    setBusy(true);
+    setError('');
 
     try {
-      const updated =
-        await updateProfile({
-          firstName: cleanFirstName,
-          lastName: cleanLastName,
-          phone: cleanPhone,
-        });
+      const response =
+        await startPhonePasswordChange();
 
-      setFirstName(
-        updated.firstName ?? '',
-      );
-      setLastName(
-        updated.lastName ?? '',
-      );
-      setPhone(
-        updated.phone ?? cleanPhone,
+      setMessage(
+        response.message ||
+          'We sent a security code to your verified phone number.',
       );
 
-      setSuccess(
-        'Profile saved. Your phone number can now be used for bookings.',
-      );
-    } catch (e: any) {
+      setStep('code');
+    } catch (e: unknown) {
       setError(
-        e?.message ||
-          'We could not save your profile.',
+        getUserErrorMessage(
+          e,
+          'We could not send the security code. Please try again.',
+        ),
       );
     } finally {
-      setSaving(false);
+      setBusy(false);
     }
   }
 
+  async function verify() {
+    if (!/^\d{6}$/.test(code)) {
+      setError(
+        'Enter the 6-digit security code sent to your phone.',
+      );
+      return;
+    }
+
+    setBusy(true);
+    setError('');
+
+    try {
+      const response =
+        await verifyPhonePasswordChange(
+          code,
+        );
+
+      setToken(
+        response.data.changeToken,
+      );
+
+      setStep('password');
+
+      setMessage(
+        'Phone number verified. Choose your new password.',
+      );
+    } catch (e: unknown) {
+      setError(
+        getUserErrorMessage(
+          e,
+          'We could not verify that code. Check the code and try again.',
+        ),
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function change() {
+    if (
+      password.length < 15 ||
+      password.length > 128
+    ) {
+      setError(
+        'Choose a password between 15 and 128 characters.',
+      );
+      return;
+    }
+
+    if (password !== confirm) {
+      setError(
+        'The passwords do not match. Enter the same password in both fields.',
+      );
+      return;
+    }
+
+    setBusy(true);
+    setError('');
+
+    try {
+      const response =
+        await completePhonePasswordChange(
+          token,
+          password,
+        );
+
+      setMessage(
+        response.message ||
+          'Your password was changed. Other signed-in devices have been signed out.',
+      );
+
+      setStep('idle');
+      setCode('');
+      setPassword('');
+      setConfirm('');
+    } catch (e: unknown) {
+      setError(
+        getUserErrorMessage(
+          e,
+          'We could not change your password. Please request a new security code and try again.',
+        ),
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function logout() {
+    await signOut();
+
+    router.replace(
+      '/(auth)/login',
+    );
+  }
+
   return (
-    <SafeAreaView style={styles.safe}>
-      <ScrollView
-        contentContainerStyle={styles.screen}
-        keyboardShouldPersistTaps="handled"
-      >
+    <ScrollView
+      style={styles.screen}
+      contentContainerStyle={
+        styles.content
+      }
+      showsVerticalScrollIndicator={
+        false
+      }
+    >
+      <View style={styles.header}>
+        <Text style={styles.eyebrow}>
+          ACCOUNT
+        </Text>
+
         <Text style={styles.title}>
-          Account
+          {user?.firstName
+            ? `${user.firstName}'s account`
+            : 'Your account'}
         </Text>
 
         <Text style={styles.subtitle}>
-          Keep your contact details current so
-          Caretake can coordinate bookings and
-          care sessions.
+          People, places, profile,
+          security and CareTake safety
+          tools.
         </Text>
+      </View>
 
-        <View style={styles.profile}>
-          <View style={styles.avatar}>
-            <Text style={styles.avatarText}>
-              {(
-                user?.firstName?.[0] ||
-                user?.email?.[0] ||
-                'C'
-              ).toUpperCase()}
-            </Text>
-          </View>
+      <View style={styles.identity}>
+        <View style={styles.avatar}>
+          <Text
+            style={styles.avatarText}
+          >
+            {(user?.firstName ??
+              'C')
+              .slice(0, 1)
+              .toUpperCase()}
+          </Text>
+        </View>
 
-          <Text style={styles.name}>
+        <View style={styles.flex}>
+          <Text
+            style={styles.identityName}
+          >
             {[
               user?.firstName,
               user?.lastName,
             ]
               .filter(Boolean)
               .join(' ') ||
-              'Caretake Client'}
+              'CareTake Client'}
           </Text>
 
-          {user?.email ? (
-            <Text style={styles.meta}>
-              {user.email}
-            </Text>
-          ) : null}
+          <Text
+            style={styles.identityMeta}
+          >
+            {user?.phone ??
+              user?.email ??
+              'Client account'}
+          </Text>
+        </View>
+      </View>
 
-          {user?.phone ? (
-            <View style={styles.completeBadge}>
+      <View style={styles.menu}>
+        {accountItems.map(item => (
+          <Pressable
+            key={item.route}
+            accessibilityRole="button"
+            onPress={() =>
+              router.push(
+                item.route as any,
+              )
+            }
+            style={styles.menuRow}
+          >
+            <View style={styles.flex}>
               <Text
                 style={
-                  styles.completeBadgeText
+                  styles.menuTitle
                 }
               >
-                Phone added
+                {item.title}
               </Text>
-            </View>
-          ) : (
-            <View style={styles.warningBadge}>
+
               <Text
                 style={
-                  styles.warningBadgeText
+                  styles.menuDetail
                 }
               >
-                Phone required for booking
+                {item.detail}
               </Text>
             </View>
-          )}
+
+            <Text
+              style={styles.chevron}
+            >
+              ›
+            </Text>
+          </Pressable>
+        ))}
+      </View>
+
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{
+          expanded: securityOpen,
+        }}
+        onPress={() =>
+          setSecurityOpen(
+            value => !value,
+          )
+        }
+        style={styles.securityHeader}
+      >
+        <View style={styles.flex}>
+          <Text
+            style={styles.sectionTitle}
+          >
+            Account security
+          </Text>
+
+          <Text style={styles.helper}>
+            Password changes require
+            verification using your
+            registered phone.
+          </Text>
         </View>
 
-        <View style={styles.formCard}>
-          <Text style={styles.sectionEyebrow}>
-            PERSONAL DETAILS
+        <Text style={styles.chevron}>
+          {securityOpen
+            ? '⌃'
+            : '⌄'}
+        </Text>
+      </Pressable>
+
+      {securityOpen ? (
+        <View style={styles.securityCard}>
+          <Text style={styles.label}>
+            LOGIN
           </Text>
 
-          <Field
-            label="First name"
-            value={firstName}
-            onChangeText={(value) => {
-              setFirstName(value);
-              setSuccess(null);
-            }}
-            placeholder="First name"
-            autoCapitalize="words"
-          />
+          <Text style={styles.value}>
+            {user?.email
+              ? 'Email or phone'
+              : 'Phone'}
+          </Text>
 
-          <Field
-            label="Last name"
-            value={lastName}
-            onChangeText={(value) => {
-              setLastName(value);
-              setSuccess(null);
-            }}
-            placeholder="Last name"
-            autoCapitalize="words"
-          />
+          <Text style={styles.label}>
+            VERIFIED PHONE
+          </Text>
 
-          <Field
-            label="Phone number"
-            value={phone}
-            onChangeText={(value) => {
-              setPhone(value);
-              setSuccess(null);
-            }}
-            placeholder="07XXXXXXXX"
-            keyboardType="phone-pad"
-            hint="Uganda numbers: 07XXXXXXXX or +2567XXXXXXXX"
-          />
+          <Text style={styles.value}>
+            {user?.phone ||
+              'Phone number missing'}
+          </Text>
 
-          <View style={styles.readOnlyField}>
-            <Text style={styles.label}>
-              Email
-            </Text>
+          {step === 'idle' ? (
+            <Pressable
+              style={styles.primary}
+              disabled={
+                busy ||
+                !user?.phone
+              }
+              onPress={() =>
+                void start()
+              }
+            >
+              {busy ? (
+                <ActivityIndicator
+                  color={
+                    theme.colors
+                      .textInverse
+                  }
+                />
+              ) : (
+                <Text
+                  style={
+                    styles.primaryText
+                  }
+                >
+                  Change password
+                </Text>
+              )}
+            </Pressable>
+          ) : null}
 
-            <View style={styles.readOnlyInput}>
-              <Text style={styles.readOnlyText}>
-                {user?.email || 'Not set'}
-              </Text>
-            </View>
+          {step === 'code' ? (
+            <>
+              <TextInput
+                value={code}
+                onChangeText={value =>
+                  setCode(
+                    value
+                      .replace(
+                        /\D/g,
+                        '',
+                      )
+                      .slice(0, 6),
+                  )
+                }
+                keyboardType="number-pad"
+                placeholder="6-digit security code"
+                placeholderTextColor={
+                  theme.colors
+                    .textSecondary
+                }
+                style={styles.input}
+              />
 
-            <Text style={styles.hint}>
-              Email changes require separate
-              identity verification.
-            </Text>
-          </View>
+              <Pressable
+                style={styles.primary}
+                disabled={busy}
+                onPress={() =>
+                  void verify()
+                }
+              >
+                <Text
+                  style={
+                    styles.primaryText
+                  }
+                >
+                  Verify code
+                </Text>
+              </Pressable>
+
+              <Pressable
+                disabled={busy}
+                onPress={() =>
+                  void start()
+                }
+                style={
+                  styles.textButton
+                }
+              >
+                <Text
+                  style={styles.link}
+                >
+                  Send a new code
+                </Text>
+              </Pressable>
+            </>
+          ) : null}
+
+          {step === 'password' ? (
+            <>
+              <TextInput
+                value={password}
+                onChangeText={
+                  setPassword
+                }
+                secureTextEntry
+                placeholder="New password (15–128 characters)"
+                placeholderTextColor={
+                  theme.colors
+                    .textSecondary
+                }
+                style={styles.input}
+              />
+
+              <TextInput
+                value={confirm}
+                onChangeText={
+                  setConfirm
+                }
+                secureTextEntry
+                placeholder="Confirm new password"
+                placeholderTextColor={
+                  theme.colors
+                    .textSecondary
+                }
+                style={styles.input}
+              />
+
+              <Pressable
+                style={styles.primary}
+                disabled={busy}
+                onPress={() =>
+                  void change()
+                }
+              >
+                <Text
+                  style={
+                    styles.primaryText
+                  }
+                >
+                  Save new password
+                </Text>
+              </Pressable>
+            </>
+          ) : null}
 
           {error ? (
-            <View style={styles.errorBox}>
-              <Text style={styles.error}>
-                {error}
-              </Text>
-            </View>
+            <Text
+              style={styles.error}
+            >
+              {error}
+            </Text>
           ) : null}
 
-          {success ? (
-            <View style={styles.successBox}>
-              <Text style={styles.successText}>
-                {success}
-              </Text>
-            </View>
+          {message ? (
+            <Text
+              style={styles.success}
+            >
+              {message}
+            </Text>
           ) : null}
-
-          <Pressable
-            onPress={save}
-            disabled={
-              saving || !changed
-            }
-            style={[
-              styles.saveButton,
-              (saving || !changed) &&
-                styles.disabled,
-            ]}
-          >
-            {saving ? (
-              <ActivityIndicator
-                color={
-                  theme.colors.midnight
-                }
-              />
-            ) : (
-              <Text
-                style={
-                  styles.saveButtonText
-                }
-              >
-                Save changes
-              </Text>
-            )}
-          </Pressable>
         </View>
-
-        <View style={styles.list}>
-          <Row
-            label="Care recipients"
-          />
-          <Row
-            label="Notifications"
-          />
-          <Row
-            label="Privacy & security"
-          />
-          <Row
-            label="Help & support"
-            last
-          />
-        </View>
-
-        <Pressable
-          style={styles.signOut}
-          onPress={signOut}
-        >
-          <Text style={styles.signOutText}>
-            Sign out
-          </Text>
-        </Pressable>
-      </ScrollView>
-    </SafeAreaView>
-  );
-}
-
-function Field({
-  label,
-  value,
-  onChangeText,
-  placeholder,
-  keyboardType = 'default',
-  autoCapitalize = 'none',
-  hint,
-}: {
-  label: string;
-  value: string;
-  onChangeText: (value: string) => void;
-  placeholder: string;
-  keyboardType?:
-    | 'default'
-    | 'phone-pad';
-  autoCapitalize?:
-    | 'none'
-    | 'words';
-  hint?: string;
-}) {
-  return (
-    <View style={styles.field}>
-      <Text style={styles.label}>
-        {label}
-      </Text>
-
-      <TextInput
-        value={value}
-        onChangeText={onChangeText}
-        placeholder={placeholder}
-        placeholderTextColor={
-          theme.colors.muted
-        }
-        keyboardType={keyboardType}
-        autoCapitalize={autoCapitalize}
-        autoCorrect={false}
-        style={styles.input}
-      />
-
-      {hint ? (
-        <Text style={styles.hint}>
-          {hint}
-        </Text>
       ) : null}
-    </View>
+
+      <Pressable
+        onPress={() =>
+          void logout()
+        }
+        style={styles.logout}
+      >
+        <Text
+          style={styles.logoutText}
+        >
+          Log out
+        </Text>
+      </Pressable>
+    </ScrollView>
   );
 }
 
-function Row({
-  label,
-  last = false,
-}: {
-  label: string;
-  last?: boolean;
-}) {
-  return (
-    <Pressable
-      style={[
-        styles.row,
-        last && styles.rowLast,
-      ]}
-    >
-      <Text style={styles.rowText}>
-        {label}
-      </Text>
+const styles =
+  StyleSheet.create({
+    screen: {
+      flex: 1,
+      backgroundColor:
+        theme.colors.background,
+    },
 
-      <Text style={styles.rowArrow}>
-        ›
-      </Text>
-    </Pressable>
-  );
-}
+    content: {
+      paddingBottom: 110,
+    },
 
-const styles = StyleSheet.create({
-  safe: {
-    flex: 1,
-    backgroundColor:
-      theme.colors.midnight,
-  },
+    header: {
+      paddingHorizontal: 20,
+      paddingTop: 20,
+      paddingBottom: 18,
+    },
 
-  screen: {
-    padding: 20,
-    paddingBottom: 32,
-  },
+    eyebrow: {
+      ...theme.typography.label,
+      color: theme.colors.primary,
+    },
 
-  title: {
-    color: theme.colors.white,
-    fontSize: 28,
-    fontWeight: '800',
-  },
+    title: {
+      ...theme.typography.titleLarge,
+      color: theme.colors.text,
+      marginTop: 4,
+    },
 
-  subtitle: {
-    marginTop: 7,
-    color: theme.colors.muted,
-    fontSize: 13,
-    lineHeight: 20,
-  },
+    subtitle: {
+      ...theme.typography.body,
+      color:
+        theme.colors.textSecondary,
+      marginTop: 5,
+    },
 
-  profile: {
-    marginTop: 22,
-    alignItems: 'center',
-    paddingVertical: 25,
-    paddingHorizontal: 18,
-    borderRadius: 22,
-    backgroundColor:
-      theme.colors.onyx,
-    borderWidth: 1,
-    borderColor:
-      theme.colors.border,
-  },
+    identity: {
+      marginHorizontal: 20,
+      marginBottom: 14,
+      padding: 16,
+      borderRadius:
+        theme.radius.lg,
+      backgroundColor:
+        theme.colors.surface,
+      borderWidth: 1,
+      borderColor:
+        theme.colors.border,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 12,
+    },
 
-  avatar: {
-    width: 70,
-    height: 70,
-    borderRadius: 35,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor:
-      'rgba(35,169,189,0.15)',
-    borderWidth: 1,
-    borderColor:
-      theme.colors.primaryDark,
-  },
+    avatar: {
+      width: 54,
+      height: 54,
+      borderRadius: 18,
+      backgroundColor:
+        theme.colors.primarySoft,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
 
-  avatarText: {
-    color:
-      theme.colors.primaryLight,
-    fontSize: 28,
-    fontWeight: '900',
-  },
+    avatarText: {
+      ...theme.typography.title,
+      color: theme.colors.primary,
+    },
 
-  name: {
-    marginTop: 14,
-    color: theme.colors.white,
-    fontSize: 19,
-    fontWeight: '800',
-  },
+    identityName: {
+      ...theme.typography.headline,
+      color: theme.colors.text,
+    },
 
-  meta: {
-    marginTop: 5,
-    color: theme.colors.muted,
-    fontSize: 13,
-  },
+    identityMeta: {
+      ...theme.typography.caption,
+      color:
+        theme.colors.textSecondary,
+      marginTop: 3,
+    },
 
-  completeBadge: {
-    marginTop: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: 999,
-    borderWidth: 1,
-    borderColor:
-      'rgba(35,169,189,.4)',
-    backgroundColor:
-      'rgba(35,169,189,.1)',
-  },
+    flex: {
+      flex: 1,
+      minWidth: 0,
+    },
 
-  completeBadgeText: {
-    color:
-      theme.colors.primaryLight,
-    fontSize: 11,
-    fontWeight: '800',
-  },
+    menu: {
+      marginHorizontal: 20,
+      borderRadius:
+        theme.radius.lg,
+      overflow: 'hidden',
+      borderWidth: 1,
+      borderColor:
+        theme.colors.border,
+      backgroundColor:
+        theme.colors.surface,
+    },
 
-  warningBadge: {
-    marginTop: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: 999,
-    borderWidth: 1,
-    borderColor:
-      'rgba(255,181,71,.45)',
-    backgroundColor:
-      'rgba(255,181,71,.08)',
-  },
+    menuRow: {
+      minHeight: 72,
+      paddingHorizontal: 16,
+      paddingVertical: 13,
+      borderBottomWidth:
+        StyleSheet.hairlineWidth,
+      borderBottomColor:
+        theme.colors.divider,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 10,
+    },
 
-  warningBadgeText: {
-    color: '#FFC76A',
-    fontSize: 11,
-    fontWeight: '800',
-  },
+    menuTitle: {
+      ...theme.typography.bodyMedium,
+      color: theme.colors.text,
+    },
 
-  formCard: {
-    marginTop: 18,
-    padding: 18,
-    borderRadius: 20,
-    backgroundColor:
-      theme.colors.onyx,
-    borderWidth: 1,
-    borderColor:
-      theme.colors.border,
-  },
+    menuDetail: {
+      ...theme.typography.caption,
+      color:
+        theme.colors.textSecondary,
+      marginTop: 3,
+    },
 
-  sectionEyebrow: {
-    color:
-      theme.colors.primaryLight,
-    fontSize: 10,
-    fontWeight: '900',
-    letterSpacing: 1.4,
-  },
+    chevron: {
+      ...theme.typography.title,
+      color:
+        theme.colors.textTertiary,
+    },
 
-  field: {
-    marginTop: 17,
-  },
+    securityHeader: {
+      margin: 20,
+      marginBottom: 10,
+      minHeight: 68,
+      padding: 16,
+      borderRadius:
+        theme.radius.lg,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 12,
+      backgroundColor:
+        theme.colors.surface,
+      borderWidth: 1,
+      borderColor:
+        theme.colors.border,
+    },
 
-  readOnlyField: {
-    marginTop: 17,
-  },
+    sectionTitle: {
+      ...theme.typography.headline,
+      color: theme.colors.text,
+    },
 
-  label: {
-    color:
-      theme.colors.textSecondary,
-    fontSize: 12,
-    fontWeight: '800',
-  },
+    helper: {
+      ...theme.typography.caption,
+      color:
+        theme.colors.textSecondary,
+      marginTop: 3,
+    },
 
-  input: {
-    marginTop: 8,
-    minHeight: 50,
-    paddingHorizontal: 14,
-    borderRadius: 13,
-    borderWidth: 1,
-    borderColor:
-      theme.colors.border,
-    backgroundColor:
-      theme.colors.midnight,
-    color: theme.colors.white,
-    fontSize: 15,
-  },
+    securityCard: {
+      marginHorizontal: 20,
+      padding: 17,
+      borderRadius:
+        theme.radius.lg,
+      backgroundColor:
+        theme.colors.surface,
+      borderWidth: 1,
+      borderColor:
+        theme.colors.border,
+      gap: 10,
+    },
 
-  readOnlyInput: {
-    marginTop: 8,
-    minHeight: 50,
-    paddingHorizontal: 14,
-    justifyContent: 'center',
-    borderRadius: 13,
-    borderWidth: 1,
-    borderColor:
-      theme.colors.border,
-    backgroundColor:
-      'rgba(255,255,255,.025)',
-  },
+    label: {
+      ...theme.typography.label,
+      color:
+        theme.colors.textTertiary,
+      marginTop: 4,
+    },
 
-  readOnlyText: {
-    color: theme.colors.muted,
-    fontSize: 14,
-  },
+    value: {
+      ...theme.typography.bodyMedium,
+      color: theme.colors.text,
+    },
 
-  hint: {
-    marginTop: 7,
-    color: theme.colors.muted,
-    fontSize: 10,
-    lineHeight: 15,
-  },
+    input: {
+      ...theme.typography.body,
+      color: theme.colors.text,
+      backgroundColor:
+        theme.colors.background,
+      borderWidth: 1,
+      borderColor:
+        theme.colors.border,
+      borderRadius:
+        theme.radius.sm,
+      padding: 13,
+    },
 
-  errorBox: {
-    marginTop: 16,
-    padding: 12,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor:
-      'rgba(231,76,60,.45)',
-    backgroundColor:
-      'rgba(231,76,60,.08)',
-  },
+    primary: {
+      minHeight:
+        theme.touch.comfortable,
+      borderRadius:
+        theme.radius.md,
+      backgroundColor:
+        theme.colors.primary,
+      alignItems: 'center',
+      justifyContent: 'center',
+      marginTop: 4,
+      paddingHorizontal: 16,
+    },
 
-  error: {
-    color: '#FF9C91',
-    fontSize: 12,
-    lineHeight: 18,
-  },
+    primaryText: {
+      ...theme.typography.button,
+      color:
+        theme.colors.textInverse,
+    },
 
-  successBox: {
-    marginTop: 16,
-    padding: 12,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor:
-      'rgba(35,169,189,.4)',
-    backgroundColor:
-      'rgba(35,169,189,.08)',
-  },
+    textButton: {
+      minHeight:
+        theme.touch.minimum,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
 
-  successText: {
-    color:
-      theme.colors.primaryLight,
-    fontSize: 12,
-    lineHeight: 18,
-  },
+    link: {
+      ...theme.typography.button,
+      color: theme.colors.primary,
+    },
 
-  saveButton: {
-    marginTop: 18,
-    minHeight: 54,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderRadius: 14,
-    backgroundColor:
-      theme.colors.primary,
-  },
+    error: {
+      ...theme.typography.body,
+      color: theme.colors.danger,
+    },
 
-  disabled: {
-    opacity: 0.45,
-  },
+    success: {
+      ...theme.typography.body,
+      color: theme.colors.success,
+    },
 
-  saveButtonText: {
-    color:
-      theme.colors.midnight,
-    fontSize: 15,
-    fontWeight: '900',
-  },
+    logout: {
+      marginHorizontal: 20,
+      minHeight:
+        theme.touch.comfortable,
+      borderRadius:
+        theme.radius.md,
+      borderWidth: 1,
+      borderColor:
+        theme.colors.danger,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
 
-  list: {
-    marginTop: 18,
-    borderRadius: 18,
-    overflow: 'hidden',
-    borderWidth: 1,
-    borderColor:
-      theme.colors.border,
-    backgroundColor:
-      theme.colors.onyx,
-  },
-
-  row: {
-    minHeight: 58,
-    paddingHorizontal: 16,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent:
-      'space-between',
-    borderBottomWidth: 1,
-    borderBottomColor:
-      theme.colors.border,
-  },
-
-  rowLast: {
-    borderBottomWidth: 0,
-  },
-
-  rowText: {
-    color:
-      theme.colors.textSecondary,
-    fontSize: 14,
-    fontWeight: '600',
-  },
-
-  rowArrow: {
-    color: theme.colors.muted,
-    fontSize: 23,
-  },
-
-  signOut: {
-    marginTop: 18,
-    minHeight: 54,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor:
-      'rgba(231,76,60,0.45)',
-  },
-
-  signOutText: {
-    color: '#FF9C91',
-    fontSize: 15,
-    fontWeight: '800',
-  },
-});
+    logoutText: {
+      ...theme.typography.button,
+      color: theme.colors.danger,
+    },
+  });

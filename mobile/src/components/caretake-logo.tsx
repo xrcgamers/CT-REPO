@@ -1,6 +1,7 @@
+import { typography as careTypography } from '@/design/typography';
 import { StyleSheet, Text, View } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
-import { theme } from '@/lib/theme';
+import { mobileTheme as theme } from '@/features/mobile/ui/theme';
 
 type Props = {
   size?: number;
@@ -43,7 +44,7 @@ export function CaretakeLogo({
       </Svg>
 
       {showWordmark && (
-        <Text style={[styles.wordmark, { fontSize: Math.max(25, size * 0.31) }]}>
+        <Text style={styles.wordmark}>
           <Text style={styles.wordWhite}>Care</Text>
           <Text style={styles.wordBlue}>take</Text>
         </Text>
@@ -55,8 +56,8 @@ export function CaretakeLogo({
 
 const styles = StyleSheet.create({
   wrap: { alignItems: 'center' },
-  wordmark: { marginTop: 5, fontWeight: '500', letterSpacing: -1 },
-  wordWhite: { color: theme.colors.white },
+  wordmark: {...careTypography.body, marginTop: 5},
+  wordWhite: { color: theme.colors.text },
   wordBlue: { color: theme.colors.primary },
-  tagline: { marginTop: 3, color: theme.colors.textSecondary, fontSize: 14, letterSpacing: 0.4 },
+  tagline: {...careTypography.body, marginTop: 3, color: theme.colors.textSecondary},
 });

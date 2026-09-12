@@ -19,3 +19,23 @@ build/
 **/.env.*
 !.env.example
 !**/.env.example
+
+# Local database backups
+*.backup
+
+# Local source/archive artifacts
+*-current.zip
+caretake-architecture-audit.zip
+_architecture-audit/
+
+# Temporary merge/sync snapshots
+*.before-sync
+*.pre-clean-backup
+
+# Generated inspection artifacts
+*-tree.txt
+*-source.txt
+package-info.txt
+STATIC_AUDIT.txt
+*_STATIC_AUDIT.txt
+*_COMPLETION_REPORT*.md

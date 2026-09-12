@@ -1,5 +1,36 @@
 import { authenticatedRequest } from '@/lib/authenticated-request';
 
+
+export type MobileSessionEventType =
+  | 'CT_EN_ROUTE'
+  | 'CT_ARRIVED'
+  | 'PIN_VERIFIED'
+  | 'SESSION_STARTED'
+  | 'ACTIVITY_STARTED'
+  | 'ACTIVITY_COMPLETED'
+  | 'ACTIVITY_ADDED'
+  | 'ACTIVITY_REMOVED'
+  | 'ACTIVITY_FLAGGED'
+  | 'EVIDENCE_ATTACHED'
+  | 'EXTENSION_REQUESTED'
+  | 'EXTENSION_ACCEPTED'
+  | 'EXTENSION_DECLINED'
+  | 'OVERTIME_STARTED'
+  | 'FINISH_REQUESTED'
+  | 'CLIENT_CONFIRMED_COMPLETION'
+  | 'SESSION_AUTO_COMPLETED'
+  | 'LOCATION_UPDATE'
+  | 'STAFF_OVERRIDE'
+  | 'PHYSICAL_PAYMENT_DECLARED'
+  | 'PHYSICAL_PAYMENT_CONFIRMED';
+
+export interface MobileSessionEvent {
+  id: string;
+  type: MobileSessionEventType;
+  occurredAt: string;
+  metadata?: Record<string, unknown> | null;
+}
+
 export interface MobileSession {
   id: string;
   publicCode: string;
@@ -14,6 +45,7 @@ export interface MobileSession {
     | 'CT_ARRIVED'
     | 'IN_PROGRESS'
     | 'COMPLETION_REQUESTED'
+    | 'COMPLETION_CONFIRMED'
     | 'COMPLETED'
     | 'COMPLETED_AUTO'
     | 'CANCELLED';
@@ -26,6 +58,8 @@ export interface MobileSession {
   startedAt?: string | null;
 
   finishRequestedAt?: string | null;
+  completionConfirmedAt?: string | null;
+  paymentConfirmedAt?: string | null;
   completedAt?: string | null;
 
   actualWorkedSeconds?: number | null;
@@ -87,12 +121,12 @@ export interface MobileSession {
     startedAt?: string | null;
     completedAt?: string | null;
   }>;
+  events: MobileSessionEvent[];
   billing?: {
-  currency: string;
-  hourlyRate: number;
-  actualBillableMinutes: number;
-  expectedAmount: number;
-} | null;
+    currency: string;
+    workedMinutes: number | null;
+    expectedAmount: number;
+  } | null;
 
 }
 
@@ -134,6 +168,7 @@ export async function markSessionEnRoute(
     accessToken,
     {
       method: 'POST',
+      body: JSON.stringify({}),
     },
   );
 }
@@ -189,6 +224,7 @@ export async function verifySessionPin(
 export async function requestSessionFinish(
   accessToken: string,
   sessionId: string,
+  payload?: { notes?: string },
 ) {
   return request<{
     success: true;
@@ -211,37 +247,43 @@ export async function requestSessionFinish(
 }
 
 export async function startSessionActivity(
-  accessToken: string,
+  _accessToken: string,
   sessionId: string,
   activityId: string,
 ) {
-  return request<any>(
+  return authenticatedRequest<any>(
     `/mobile/sessions/${encodeURIComponent(
       sessionId,
     )}/activities/${encodeURIComponent(
       activityId,
     )}/start`,
-    accessToken,
     {
       method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({}),
     },
   );
 }
 
 export async function completeSessionActivity(
-  accessToken: string,
+  _accessToken: string,
   sessionId: string,
   activityId: string,
 ) {
-  return request<any>(
+  return authenticatedRequest<any>(
     `/mobile/sessions/${encodeURIComponent(
       sessionId,
     )}/activities/${encodeURIComponent(
       activityId,
     )}/complete`,
-    accessToken,
     {
       method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({}),
     },
   );
 }
@@ -287,4 +329,14 @@ export async function confirmSessionCompletion(
       method: 'POST',
     },
   );
+}
+
+export async function addSessionActivity(sessionId:string,payload:{title:string;notes?:string}) {
+  return authenticatedRequest<any>(`/mobile/sessions/${encodeURIComponent(sessionId)}/activities`,{method:'POST',body:JSON.stringify(payload)});
+}
+export async function removeSessionActivity(sessionId:string,activityId:string,reason?:string) {
+  return authenticatedRequest<any>(`/mobile/sessions/${encodeURIComponent(sessionId)}/activities/${encodeURIComponent(activityId)}/remove`,{method:'POST',body:JSON.stringify({reason:reason?.trim()||'Removed by client'})});
+}
+export async function flagSessionActivity(sessionId:string,activityId:string,payload:{reason:string}) {
+  return authenticatedRequest<any>(`/mobile/sessions/${encodeURIComponent(sessionId)}/activities/${encodeURIComponent(activityId)}/flag`,{method:'POST',body:JSON.stringify(payload)});
 }

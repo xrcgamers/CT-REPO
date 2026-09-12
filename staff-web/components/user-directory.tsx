@@ -1,7 +1,10 @@
 'use client';
 
+import Link from 'next/link';
 import {
   FormEvent,
+  useCallback,
+  useEffect,
   useState,
 } from 'react';
 
@@ -45,36 +48,56 @@ export function UserDirectory({
   const [rows, setRows] =
     useState<UserRow[]>([]);
   const [loading, setLoading] =
-    useState(false);
+    useState(true);
   const [error, setError] = useState('');
-  const [searched, setSearched] =
-    useState(false);
 
-  async function search(event?: FormEvent) {
-    event?.preventDefault();
-    setLoading(true);
-    setError('');
-    setSearched(true);
+  const load = useCallback(
+    async (
+      query: string,
+    ) => {
+      setLoading(true);
+      setError('');
 
-    try {
-      const result =
-        await apiFetch<
-          ApiEnvelope<UserRow[]>
-        >(
-          `/staff/users?role=${role}&q=${encodeURIComponent(
-            q,
-          )}&limit=50`,
+      try {
+        const result =
+          await apiFetch<
+            ApiEnvelope<UserRow[]>
+          >(
+            `/staff/users?role=${role}&q=${encodeURIComponent(
+              query.trim(),
+            )}&limit=50`,
+          );
+
+        setRows(
+          result.data ?? [],
         );
-      setRows(result.data);
-    } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : 'Search failed',
-      );
-    } finally {
-      setLoading(false);
-    }
+      } catch (err) {
+        setError(
+          err instanceof Error
+            ? err.message
+            : 'Could not load records',
+        );
+      } finally {
+        setLoading(false);
+      }
+    },
+    [role],
+  );
+
+  /*
+   * Operational directories must show records immediately.
+   * Search is a filter, not a prerequisite for seeing the
+   * registered Caretakers/Clients.
+   */
+  useEffect(() => {
+    void load('');
+  }, [load]);
+
+  async function search(
+    event?: FormEvent,
+  ) {
+    event?.preventDefault();
+    await load(q);
   }
 
   return (
@@ -94,21 +117,42 @@ export function UserDirectory({
             setQ(e.target.value)
           }
         />
-        <button className="primary-button">
-          Search
+
+        <button
+          className="primary-button"
+          type="submit"
+          disabled={loading}
+        >
+          {loading
+            ? 'Loading...'
+            : 'Search'}
         </button>
+
+        {q && (
+          <button
+            type="button"
+            className="button"
+            disabled={loading}
+            onClick={() => {
+              setQ('');
+              void load('');
+            }}
+          >
+            Clear
+          </button>
+        )}
       </form>
 
       <DataState
         loading={loading}
         error={error}
         empty={
-          searched &&
           !loading &&
+          !error &&
           rows.length === 0
         }
       >
-        {searched && rows.length > 0 && (
+        {rows.length > 0 && (
           <SimpleTable
             rows={rows}
             keyOf={(row) => row.id}
@@ -126,44 +170,105 @@ export function UserDirectory({
                   </strong>
                 ),
               },
-              ...(role === 'CARETAKER'
+
+              ...(role ===
+              'CARETAKER'
                 ? [
                     {
-                      header: 'CT code',
-                      cell: (row: UserRow) =>
-                        row.caretakerProfile
-                          ?.publicCode ?? '—',
+                      header:
+                        'CT code',
+                      cell: (
+                        row: UserRow,
+                      ) =>
+                        row
+                          .caretakerProfile
+                          ?.publicCode ??
+                        '—',
+                    },
+                    {
+                      header:
+                        'Operational',
+                      cell: (
+                        row: UserRow,
+                      ) =>
+                        row
+                          .caretakerProfile
+                          ?.operationalStatus ? (
+                          <StatusBadge
+                            value={
+                              row
+                                .caretakerProfile
+                                .operationalStatus
+                            }
+                          />
+                        ) : (
+                          '—'
+                        ),
                     },
                   ]
                 : []),
+
               {
                 header: 'Phone',
                 cell: (row) =>
-                  row.phone || '—',
+                  row.phone ||
+                  '—',
               },
+
               {
                 header: 'Email',
                 cell: (row) =>
-                  row.email || '—',
+                  row.email ||
+                  '—',
               },
+
               {
                 header: 'Account',
                 cell: (row) => (
                   <StatusBadge
-                    value={row.status}
+                    value={
+                      row.status
+                    }
                   />
                 ),
               },
+
+              ...(role ===
+              'CARETAKER'
+                ? [
+                    {
+                      header:
+                        'Manage',
+                      cell: (
+                        row: UserRow,
+                      ) =>
+                        row
+                          .caretakerProfile
+                          ?.id ? (
+                          <Link
+                            className="button"
+                            href={`/caretakers/${row.caretakerProfile.id}`}
+                            style={{
+                              textDecoration:
+                                'none',
+                              display:
+                                'inline-flex',
+                            }}
+                          >
+                            Open
+                          </Link>
+                        ) : (
+                          <span className="muted">
+                            Profile unavailable
+                          </span>
+                        ),
+                    },
+                  ]
+                : []),
             ]}
           />
         )}
       </DataState>
-
-      {!searched && (
-        <div className="panel muted">
-          Search to load records.
-        </div>
-      )}
     </>
   );
 }

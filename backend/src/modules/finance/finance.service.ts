@@ -2,22 +2,31 @@ import {
   BadRequestException,
   ForbiddenException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import {
+  AssignmentStatus,
+  AvailabilityStatus,
+  BookingStatus,
   CommissionStatus,
+  ContractSessionStatus,
   LedgerDirection,
   LedgerEntryType,
   PhysicalPaymentStatus,
   PricingPolicyStatus,
   Prisma,
   Role,
+  SessionEventType,
   SessionStatus,
 } from '@prisma/client';
 
 import {
   PrismaService,
 } from '../../database/prisma.service';
+import {
+  NotificationService,
+} from '../communications/notification.service';
 import {
   ConfirmPhysicalPaymentDto,
 } from './dto/confirm-physical-payment.dto';
@@ -30,9 +39,12 @@ import {
 
 @Injectable()
 export class FinanceService {
+  private readonly logger = new Logger('FinanceService');
   constructor(
     private readonly prisma:
       PrismaService,
+    private readonly notificationService:
+      NotificationService,
   ) {}
 
   async listMyPhysicalPayments(
@@ -151,142 +163,103 @@ export class FinanceService {
     };
   }
 
-  async declareBookingPhysicalPayment(
+  async confirmBookingPhysicalPaymentReceived(
     userId: string,
     role: Role,
     sessionId: string,
     dto: DeclarePhysicalPaymentDto,
   ) {
-    if (
-      role !== Role.CLIENT
-    ) {
-      throw new ForbiddenException(
-        'Only the client can declare a physical payment',
-      );
-    }
-
-    const session =
-      await this.prisma.session.findUnique({
-        where: {
-          id:
-            sessionId,
-        },
-        include: {
-          booking: {
-            include: {
-              pricingSnapshot: true,
-            },
-          },
-        },
+    if (role !== Role.CARETAKER) {
+      throw new ForbiddenException({
+        code: 'PAYMENT_RECEIPT_CARETAKER_ONLY',
+        message: 'Only the assigned caretaker can confirm receiving the client payment.',
       });
-
-    if (!session) {
-      throw new NotFoundException(
-        'Session not found',
-      );
     }
 
-    if (
-      session.clientId !==
-      userId
-    ) {
-      throw new ForbiddenException(
-        'This session does not belong to you',
-      );
+    const caretaker = await this.getCaretakerForUser(userId);
+    const session = await this.prisma.session.findUnique({
+      where: { id: sessionId },
+      include: { booking: { include: { pricingSnapshot: true } } },
+    });
+    if (!session) throw new NotFoundException({ code: 'SESSION_NOT_FOUND', message: 'We could not find this care session.' });
+    if (session.caretakerId !== caretaker.id) {
+      throw new ForbiddenException({ code: 'PAYMENT_RECEIPT_NOT_ASSIGNED', message: 'Only the assigned caretaker can confirm payment for this session.' });
     }
-
-    if (
-      session.status !==
-        SessionStatus.COMPLETED &&
-      session.status !==
-        SessionStatus.COMPLETED_AUTO
-    ) {
-      throw new BadRequestException(
-        'Physical payment can only be declared after the session is completed',
-      );
+    if (session.status !== SessionStatus.COMPLETION_CONFIRMED) {
+      throw new BadRequestException({ code: 'PAYMENT_RECEIPT_NOT_READY', message: 'Confirm payment only after care completion has been confirmed.' });
     }
-
-    if (
-      !session.booking
-        .pricingSnapshot
-    ) {
-      throw new BadRequestException(
-        'This booking does not have a pricing snapshot',
-      );
-    }
-
-    const existing =
-      await this.prisma.physicalPaymentRecord.findFirst({
-        where: {
-          bookingId:
-            session.bookingId,
-          clientId:
-            userId,
-          caretakerId:
-            session.caretakerId,
-          status: {
-            not:
-              PhysicalPaymentStatus.CANCELLED,
-          },
-        },
-        orderBy: {
-          createdAt: 'desc',
-        },
+    const snapshot = session.booking.pricingSnapshot;
+    if (!snapshot) throw new BadRequestException({ code: 'PAYMENT_AMOUNT_UNAVAILABLE', message: 'The confirmed booking amount is not available yet.' });
+    const expectedAmount = snapshot.finalAmount;
+    if (dto.declaredAmount !== expectedAmount) {
+      throw new BadRequestException({
+        code: 'PHYSICAL_PAYMENT_AMOUNT_MISMATCH',
+        message: `Confirm the full booking amount of ${expectedAmount} ${snapshot.currency}.`,
       });
+    }
 
+    const existing = await this.prisma.physicalPaymentRecord.findFirst({
+      where: { bookingId: session.bookingId, caretakerId: caretaker.id, status: { not: PhysicalPaymentStatus.CANCELLED } },
+      orderBy: { createdAt: 'desc' },
+    });
+    if (existing?.status === PhysicalPaymentStatus.CONFIRMED_RECEIVED) {
+      return { success: true, message: 'Payment receipt is already confirmed.', data: { payment: existing } };
+    }
     if (existing) {
-      throw new BadRequestException(
-        'A physical payment declaration already exists for this booking',
-      );
+      return this.confirmPhysicalPayment(userId, role, existing.id, {
+        confirmedReceivedAmount: expectedAmount,
+        notes: dto.notes,
+      });
     }
 
-    const expectedAmount =
-      session.booking
-        .pricingSnapshot
-        .finalAmount;
-
-    const now =
-      new Date();
-
-    const payment =
-      await this.prisma.physicalPaymentRecord.create({
-        data: {
-          bookingId:
-            session.bookingId,
-          contractBillingPeriodId:
-            null,
-          clientId:
-            userId,
-          caretakerId:
-            session.caretakerId,
-          currency:
-            session.booking
-              .pricingSnapshot
-              .currency,
-          expectedAmount,
-          declaredAmount:
-            dto.declaredAmount,
-          confirmedReceivedAmount:
-            0,
-          status:
-            PhysicalPaymentStatus.DECLARED_BY_CLIENT,
-          declaredByClientAt:
-            now,
-          notes:
-            dto.notes?.trim(),
-        },
-      });
-
-    return {
-      success: true,
-      message:
-        'Physical payment declared. Waiting for caretaker confirmation.',
+    const now = new Date();
+    const payment = await this.prisma.physicalPaymentRecord.create({
       data: {
-        payment,
-        amountDifference:
-          dto.declaredAmount -
-          expectedAmount,
+        bookingId: session.bookingId,
+        contractBillingPeriodId: null,
+        clientId: session.clientId,
+        caretakerId: caretaker.id,
+        currency: snapshot.currency,
+        expectedAmount,
+        declaredAmount: expectedAmount,
+        confirmedReceivedAmount: 0,
+        status: PhysicalPaymentStatus.DECLARED_BY_CLIENT,
+        declaredByClientAt: now,
+        notes: dto.notes?.trim(),
       },
+    });
+    // Compatibility note: the existing schema names the pre-confirmation state
+    // DECLARED_BY_CLIENT. MVP1 no longer grants the Client authority to create it.
+    // Keep the enum/column unchanged until the post-MVP1 schema cleanup.
+    return this.confirmPhysicalPayment(userId, role, payment.id, {
+      confirmedReceivedAmount: expectedAmount,
+      notes: dto.notes,
+    });
+  }
+
+  private paymentEconomicsFromSnapshot(snapshot: {
+    finalAmount: number;
+    calculationDetails: unknown;
+  } | null | undefined) {
+    const details = (snapshot?.calculationDetails ?? {}) as Record<string, unknown>;
+    const clientTotal = Math.max(0, Number(snapshot?.finalAmount ?? 0));
+    const careAmount = Math.max(0, Number(details.careAmount ?? clientTotal));
+    const clientTransportAmount = Math.max(0, Number(details.clientTransportAmount ?? 0));
+    const subsidyAmount = Math.max(0, Number(details.caretakeTransportSubsidy ?? details.subsidyAmount ?? 0));
+    const caretakerTransportAllowance = Math.max(
+      0,
+      Number(details.caretakerTransportAllowance ?? clientTransportAmount + subsidyAmount),
+    );
+    return {
+      clientTotal,
+      careAmount,
+      clientTransportAmount,
+      subsidyAmount,
+      caretakerTransportAllowance,
+      // MVP1 commission applies to the care service only. Caretake-funded
+      // subsidy and transport allowance are never commissionable.
+      commissionableAmount: careAmount,
+      caretakerEconomicValue: careAmount + caretakerTransportAllowance,
     };
   }
 
@@ -311,10 +284,8 @@ export class FinanceService {
 
     const payment =
       await this.prisma.physicalPaymentRecord.findUnique({
-        where: {
-          id:
-            paymentId,
-        },
+        where: { id: paymentId },
+        include: { booking: { include: { pricingSnapshot: true } } },
       });
 
     if (!payment) {
@@ -394,6 +365,10 @@ export class FinanceService {
       };
     }
 
+    const economics = this.paymentEconomicsFromSnapshot(
+      payment.booking?.pricingSnapshot,
+    );
+
     const commissionPolicy =
       await this.getCommissionPolicy();
 
@@ -416,14 +391,15 @@ export class FinanceService {
       );
     }
 
-    const commissionAmount =
-      Math.round(
-        newlyConfirmedAmount *
-          (
-            commissionRateNumber /
-            100
-          ),
-      );
+    const confirmedRatio = payment.declaredAmount > 0
+      ? newlyConfirmedAmount / payment.declaredAmount
+      : 0;
+    const newlyCommissionableAmount = Math.round(
+      economics.commissionableAmount * confirmedRatio,
+    );
+    const commissionAmount = Math.round(
+      newlyCommissionableAmount * (commissionRateNumber / 100),
+    );
 
     const nextStatus =
       dto.confirmedReceivedAmount ===
@@ -434,10 +410,15 @@ export class FinanceService {
     const now =
       new Date();
 
+    const settlementDeadlineDays =
+      this.getSettlementDeadlineDays(
+        commissionPolicy.financeSettlementRules,
+      );
+
     const dueAt =
       new Date(
         now.getTime() +
-          COMMISSION_DUE_DAYS *
+          settlementDeadlineDays *
             24 *
             60 *
             60 *
@@ -498,14 +479,15 @@ export class FinanceService {
             };
           }
 
-          const deltaCommission =
-            Math.round(
-              delta *
-                (
-                  commissionRateNumber /
-                  100
-                ),
-            );
+          const deltaRatio = current.declaredAmount > 0
+            ? delta / current.declaredAmount
+            : 0;
+          const deltaCommissionableAmount = Math.round(
+            economics.commissionableAmount * deltaRatio,
+          );
+          const deltaCommission = Math.round(
+            deltaCommissionableAmount * (commissionRateNumber / 100),
+          );
 
           const updatedPayment =
             await tx.physicalPaymentRecord.update({
@@ -541,7 +523,7 @@ export class FinanceService {
                 currency:
                   current.currency,
                 sourceAmount:
-                  delta,
+                  deltaCommissionableAmount,
                 commissionRate:
                   new Prisma.Decimal(
                     commissionRateNumber,
@@ -586,6 +568,7 @@ export class FinanceService {
             },
           });
 
+          const deltaSubsidy = Math.round(economics.subsidyAmount * deltaRatio);
           await tx.ledgerEntry.create({
             data: {
               entryType:
@@ -595,7 +578,7 @@ export class FinanceService {
               currency:
                 current.currency,
               amount:
-                delta,
+                delta + deltaSubsidy,
               userId,
               bookingId:
                 current.bookingId,
@@ -605,6 +588,11 @@ export class FinanceService {
                 'Caretaker earning recognized after physical payment confirmation',
               createdById:
                 userId,
+              metadata: {
+                clientPaymentReceived: delta,
+                caretakeTransportSubsidy: deltaSubsidy,
+                subsidyCommissionable: false,
+              },
             },
           });
 
@@ -637,7 +625,9 @@ export class FinanceService {
                   commissionPercent:
                     commissionRateNumber,
                   sourceAmount:
-                    delta,
+                    deltaCommissionableAmount,
+                  subsidyExcluded:
+                    economics.subsidyAmount,
                   dueAt:
                     dueAt.toISOString(),
                 },
@@ -645,15 +635,96 @@ export class FinanceService {
             });
           }
 
+          if (
+            updatedPayment.status === PhysicalPaymentStatus.CONFIRMED_RECEIVED &&
+            updatedPayment.bookingId
+          ) {
+            const linkedSession = await tx.session.findUnique({
+              where: { bookingId: updatedPayment.bookingId },
+            });
+            if (
+              linkedSession &&
+              linkedSession.status === SessionStatus.COMPLETION_CONFIRMED
+            ) {
+              await tx.session.update({
+                where: { id: linkedSession.id },
+                data: {
+                  status: SessionStatus.COMPLETED,
+                  paymentConfirmedAt: now,
+                  completedAt: now,
+                },
+              });
+              await tx.booking.update({
+                where: { id: linkedSession.bookingId },
+                data: { status: BookingStatus.COMPLETED },
+              });
+              await tx.contractSession.updateMany({
+                where: { booking: { id: linkedSession.bookingId } },
+                data: { status: ContractSessionStatus.COMPLETED },
+              });
+              await tx.caretakerAssignment.updateMany({
+                where: {
+                  bookingId: linkedSession.bookingId,
+                  caretakerId: linkedSession.caretakerId,
+                  status: AssignmentStatus.ACTIVE,
+                },
+                data: { status: AssignmentStatus.COMPLETED },
+              });
+              await tx.caretakerProfile.update({
+                where: { id: linkedSession.caretakerId },
+                data: {
+                  availabilityStatus: AvailabilityStatus.AVAILABLE,
+                  totalJobs: { increment: 1 },
+                  // `totalHours` is a legacy whole-number profile counter and
+                  // cannot represent partial hours safely. Do not mutate it in
+                  // MVP1 completion. Accurate worked time remains authoritative
+                  // in Session.actualWorkedSeconds and is aggregated from sessions.
+
+                },
+              });
+              await tx.sessionEvent.create({
+                data: {
+                  sessionId: linkedSession.id,
+                  type: SessionEventType.PHYSICAL_PAYMENT_CONFIRMED,
+                  actorId: userId,
+                  occurredAt: now,
+                  metadata: {
+                    physicalPaymentId: updatedPayment.id,
+                    confirmedReceivedAmount: updatedPayment.confirmedReceivedAmount,
+                    bookingCompleted: true,
+                  },
+                },
+              });
+            }
+          }
+
           return {
-            payment:
-              updatedPayment,
+            payment: updatedPayment,
             obligation,
-            idempotent:
-              false,
+            idempotent: false,
           };
         },
       );
+
+    if (
+      result.payment.status === PhysicalPaymentStatus.CONFIRMED_RECEIVED &&
+      result.payment.bookingId
+    ) {
+      const booking = await this.prisma.booking.findUnique({
+        where: { id: result.payment.bookingId },
+        select: { clientId: true },
+      });
+      if (booking) {
+        await this.safeNotify({
+          userId: booking.clientId,
+          type: 'PHYSICAL_PAYMENT_CONFIRMED',
+          title: 'Payment received',
+          body: 'The caretaker confirmed the physical payment. This booking is now complete.',
+          referenceType: 'PhysicalPaymentRecord',
+          referenceId: result.payment.id,
+        });
+      }
+    }
 
     return {
       success: true,
@@ -753,6 +824,360 @@ export class FinanceService {
         obligations,
       },
     };
+  }
+
+
+  async getCaretakerEarnings(
+    userId: string,
+    role: Role,
+  ) {
+    if (role !== Role.CARETAKER) {
+      throw new ForbiddenException({
+        code: 'CARETAKER_ONLY',
+        message: 'Only caretakers can view caretaker earnings.',
+      });
+    }
+
+    const caretaker =
+      await this.getCaretakerForUser(userId);
+
+    const payments =
+      await this.prisma.physicalPaymentRecord.findMany({
+        where: {
+          caretakerId: caretaker.id,
+          bookingId: { not: null },
+          status: {
+            not: PhysicalPaymentStatus.CANCELLED,
+          },
+        },
+        include: {
+          booking: {
+            select: {
+              id: true,
+              publicCode: true,
+              serviceType: true,
+              requestedStartAt: true,
+              pricingSnapshot: {
+                select: {
+                  currency: true,
+                  finalAmount: true,
+                  calculationDetails: true,
+                },
+              },
+              session: {
+                select: {
+                  completedAt: true,
+                  actualWorkedSeconds: true,
+                },
+              },
+            },
+          },
+          commissionObligations: {
+            select: {
+              id: true,
+              amountDue: true,
+              amountPaid: true,
+              dueAt: true,
+              status: true,
+            },
+            orderBy: {
+              createdAt: 'asc',
+            },
+          },
+        },
+        orderBy: {
+          createdAt: 'desc',
+        },
+      });
+
+    const jobs = payments.map((payment) => {
+      const snapshot =
+        payment.booking?.pricingSnapshot;
+      const economics =
+        this.paymentEconomicsFromSnapshot(snapshot);
+
+      const confirmedRatio =
+        payment.declaredAmount > 0
+          ? Math.min(
+              1,
+              Math.max(
+                0,
+                payment.confirmedReceivedAmount /
+                  payment.declaredAmount,
+              ),
+            )
+          : 0;
+
+      const careEarnings = Math.round(
+        economics.careAmount *
+          confirmedRatio,
+      );
+
+      const clientTransportReceived =
+        Math.round(
+          economics.clientTransportAmount *
+            confirmedRatio,
+        );
+
+      const transportSubsidy =
+        Math.round(
+          economics.subsidyAmount *
+            confirmedRatio,
+        );
+
+      const transportAllowance =
+        Math.round(
+          economics.caretakerTransportAllowance *
+            confirmedRatio,
+        );
+
+      // confirmedReceivedAmount is the money physically received
+      // from the client and therefore already includes the client's
+      // transport contribution. Only the Caretake-funded subsidy is
+      // added to obtain the caretaker's total economic earnings.
+      const grossEarnings =
+        payment.confirmedReceivedAmount +
+        transportSubsidy;
+
+      const caretakeFee = payment.commissionObligations.reduce(
+        (sum, row) =>
+          sum + Math.max(0, row.amountDue),
+        0,
+      );
+
+      const caretakeFeePaid =
+        payment.commissionObligations.reduce(
+          (sum, row) =>
+            sum +
+            Math.min(
+              Math.max(0, row.amountPaid),
+              Math.max(0, row.amountDue),
+            ),
+        0,
+      );
+
+      const caretakeFeeOutstanding =
+        Math.max(
+          0,
+          caretakeFee - caretakeFeePaid,
+        );
+
+      return {
+        paymentId: payment.id,
+        bookingId: payment.bookingId,
+        bookingPublicCode:
+          payment.booking?.publicCode ?? null,
+        serviceType:
+          payment.booking?.serviceType ?? null,
+        scheduledStartAt:
+          payment.booking?.requestedStartAt ?? null,
+        completedAt:
+          payment.booking?.session?.completedAt ?? null,
+        actualWorkedSeconds:
+          payment.booking?.session?.actualWorkedSeconds ?? null,
+
+        currency:
+          snapshot?.currency ??
+          payment.currency,
+
+        paymentStatus:
+          payment.status,
+
+        clientPaymentReceived:
+          payment.confirmedReceivedAmount,
+
+        careEarnings,
+        clientTransportReceived,
+        transportSubsidy,
+        transportAllowance,
+
+        grossEarnings,
+        caretakeFee,
+        caretakeFeePaid,
+        caretakeFeeOutstanding,
+
+        // Net is economic earnings after the full Caretake fee for
+        // this job, whether that fee has already been settled or not.
+        netEarnings:
+          Math.max(
+            0,
+            grossEarnings - caretakeFee,
+          ),
+
+        feeStatus:
+          caretakeFeeOutstanding <= 0
+            ? 'SETTLED'
+            : payment.commissionObligations.some(
+                (row) =>
+                  row.status === CommissionStatus.OVERDUE,
+              )
+              ? 'OVERDUE'
+              : 'DUE',
+
+        declaredAt:
+          payment.declaredByClientAt,
+        confirmedAt:
+          payment.caretakerConfirmedAt,
+      };
+    });
+
+    const completedJobs =
+      jobs.filter(
+        (job) =>
+          job.paymentStatus ===
+          PhysicalPaymentStatus.CONFIRMED_RECEIVED,
+      );
+
+    const totals =
+      completedJobs.reduce(
+        (sum, job) => ({
+          grossEarnings:
+            sum.grossEarnings +
+            job.grossEarnings,
+          careEarnings:
+            sum.careEarnings +
+            job.careEarnings,
+          transportAllowance:
+            sum.transportAllowance +
+            job.transportAllowance,
+          caretakeFees:
+            sum.caretakeFees +
+            job.caretakeFee,
+          caretakeFeesPaid:
+            sum.caretakeFeesPaid +
+            job.caretakeFeePaid,
+          caretakeFeesOutstanding:
+            sum.caretakeFeesOutstanding +
+            job.caretakeFeeOutstanding,
+          netEarnings:
+            sum.netEarnings +
+            job.netEarnings,
+        }),
+        {
+          grossEarnings: 0,
+          careEarnings: 0,
+          transportAllowance: 0,
+          caretakeFees: 0,
+          caretakeFeesPaid: 0,
+          caretakeFeesOutstanding: 0,
+          netEarnings: 0,
+        },
+      );
+
+    return {
+      success: true,
+      data: {
+        currency:
+          completedJobs[0]?.currency ??
+          jobs[0]?.currency ??
+          'UGX',
+        completedJobCount:
+          completedJobs.length,
+        totals,
+        jobs,
+      },
+    };
+  }
+
+  async getCaretakerSettlementStatus(
+    userId: string,
+    role: Role,
+  ) {
+    if (role !== Role.CARETAKER) {
+      throw new ForbiddenException({
+        code: 'CARETAKER_ONLY',
+        message: 'Only caretakers can view commission settlement status.',
+      });
+    }
+
+    const caretaker = await this.getCaretakerForUser(userId);
+    const policy = await this.prisma.pricingPolicy.findFirst({
+      where: { status: 'ACTIVE' },
+      orderBy: { version: 'desc' },
+      select: { financeSettlementRules: true },
+    });
+
+    const raw = (policy?.financeSettlementRules ?? {}) as Record<string, unknown>;
+    const thresholdAmount = Math.max(0, Number(raw.thresholdAmount ?? 50000));
+    const settlementDeadlineDays =
+      this.getSettlementDeadlineDays(
+        policy?.financeSettlementRules,
+      );
+    const gracePeriodDays = Math.max(0, Number(raw.gracePeriodDays ?? 2));
+    const restrictMatchingWhenOverdue = raw.restrictMatchingWhenOverdue !== false;
+
+    const obligations = await this.prisma.commissionObligation.findMany({
+      where: {
+        caretakerId: caretaker.id,
+        status: { in: [CommissionStatus.DUE, CommissionStatus.OVERDUE, CommissionStatus.PAYMENT_PENDING] },
+      },
+      select: { amountDue: true, amountPaid: true, dueAt: true, status: true },
+    });
+
+    const outstandingAmount = obligations.reduce(
+      (sum, row) => sum + Math.max(0, row.amountDue - row.amountPaid),
+      0,
+    );
+    const now = Date.now();
+    const graceMs = gracePeriodDays * 24 * 60 * 60 * 1000;
+    const overdueAmount = obligations.reduce((sum, row) => {
+      const overdueAfter = row.dueAt.getTime() + graceMs;
+      return overdueAfter < now
+        ? sum + Math.max(0, row.amountDue - row.amountPaid)
+        : sum;
+    }, 0);
+
+    const matchingRestricted =
+      restrictMatchingWhenOverdue &&
+      overdueAmount >= thresholdAmount &&
+      overdueAmount > 0;
+
+    return {
+      success: true,
+      data: {
+        currency: 'UGX',
+        outstandingAmount,
+        overdueAmount,
+        thresholdAmount,
+        settlementDeadlineDays,
+        gracePeriodDays,
+        restrictMatchingWhenOverdue,
+        matchingRestricted,
+      },
+    };
+  }
+
+  private async safeNotify(input: Parameters<NotificationService['create']>[0]) {
+    try {
+      await this.notificationService.create(input);
+    } catch {
+      // The authoritative finance mutation has already committed and must remain successful.
+      this.logger.warn('A financeservice notification could not be created after the transaction committed.');
+    }
+  }
+
+  private getSettlementDeadlineDays(
+    rules: Prisma.JsonValue | null | undefined,
+  ) {
+    const raw =
+      rules && typeof rules === 'object' && !Array.isArray(rules)
+        ? rules as Record<string, unknown>
+        : {};
+
+    const configured =
+      Number(raw.settlementDeadlineDays);
+
+    if (
+      Number.isInteger(configured) &&
+      configured >= 1 &&
+      configured <= 30
+    ) {
+      return configured;
+    }
+
+    // Compatibility fallback for policies activated before
+    // financeSettlementRules existed.
+    return COMMISSION_DUE_DAYS;
   }
 
   private async getCommissionPolicy() {

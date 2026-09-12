@@ -166,7 +166,7 @@ export class CaretakerDocumentController {
 
   @Patch(':caretakerId/services/:serviceType')
   @StaffPermissions(
-    StaffPermission.CT_SUSPEND,
+    StaffPermission.CT_EDIT,
   )
   updateService(
     @Req()

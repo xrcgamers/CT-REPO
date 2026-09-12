@@ -1,8 +1,13 @@
 import {
+  Type,
+} from 'class-transformer';
+
+import {
   IsArray,
   IsBoolean,
-  IsISO8601,
+  IsIn,
   IsInt,
+  IsISO8601,
   IsNumber,
   IsOptional,
   IsString,
@@ -11,49 +16,14 @@ import {
   Min,
   ValidateNested,
 } from 'class-validator';
-import { Type } from 'class-transformer';
 
-class BodaPricingRulesDto {
-  @IsBoolean()
-  enabled: boolean;
-
-  @IsOptional()
-  @IsInt()
+class DistanceAllowanceBandDto {
+  @IsNumber({
+    maxDecimalPlaces: 2,
+  })
   @Min(0)
-  minimumFare?: number | null;
+  minDistanceKm: number;
 
-  @IsOptional()
-  @IsInt()
-  @Min(0)
-  baseFare?: number | null;
-
-  @IsOptional()
-  @IsInt()
-  @Min(0)
-  perKm?: number | null;
-
-  @IsOptional()
-  @IsInt()
-  @Min(0)
-  perMinute?: number | null;
-}
-
-class OwnTransportPricingRulesDto {
-  @IsBoolean()
-  enabled: boolean;
-
-  @IsOptional()
-  @IsInt()
-  @Min(0)
-  minimumFare?: number | null;
-
-  @IsOptional()
-  @IsInt()
-  @Min(0)
-  perKm?: number | null;
-}
-
-class PublicTaxiFareBandDto {
   @IsNumber({
     maxDecimalPlaces: 2,
   })
@@ -62,31 +32,121 @@ class PublicTaxiFareBandDto {
 
   @IsInt()
   @Min(0)
-  fare: number;
+  clientTransportAmount: number;
+
+  @IsInt()
+  @Min(0)
+  caretakeTransportSubsidy: number;
+
+  @IsInt()
+  @Min(0)
+  caretakerTransportAllowance: number;
 }
 
-class PublicTaxiPricingRulesDto {
-  @IsBoolean()
-  enabled: boolean;
+export class DistanceAllowanceRulesDto {
+  @IsIn([
+    'DISTANCE_ALLOWANCE_V1',
+  ])
+  model:
+    'DISTANCE_ALLOWANCE_V1';
+
+  @IsNumber({
+    maxDecimalPlaces: 2,
+  })
+  @Min(15)
+  @Max(15)
+  maxMatchingDistanceKm: number;
+
+  @IsInt()
+  @Min(60)
+  @Max(60)
+  caretakerOfferTimeoutSeconds: number;
+
+  @IsInt()
+  @Min(300)
+  @Max(300)
+  clientSearchCycleSeconds: number;
 
   @IsArray()
-  @ValidateNested({ each: true })
-  @Type(() => PublicTaxiFareBandDto)
-  fareBands: PublicTaxiFareBandDto[];
+  @ValidateNested({
+    each: true,
+  })
+  @Type(
+    () =>
+      DistanceAllowanceBandDto,
+  )
+  bands:
+    DistanceAllowanceBandDto[];
 }
 
-class TransportPricingRulesDto {
-  @ValidateNested()
-  @Type(() => BodaPricingRulesDto)
-  BODA: BodaPricingRulesDto;
+export class FinanceSettlementRulesDto {
+  @IsInt()
+  @Min(0)
+  thresholdAmount: number;
+
+  @IsInt()
+  @Min(1)
+  @Max(30)
+  settlementDeadlineDays: number;
+
+  @IsInt()
+  @Min(0)
+  @Max(30)
+  gracePeriodDays: number;
+
+  @IsBoolean()
+  restrictMatchingWhenOverdue: boolean;
+}
+
+/*
+ * These classes intentionally mirror the JSON stored in
+ * PricingPolicy.contractPricingRules.
+ *
+ * The DTO validates the transport shape at the API boundary;
+ * PricingService performs the additional business validation
+ * that at least one duration and one frequency remain enabled.
+ */
+export class ContractDurationRulesDto {
+  @IsBoolean()
+  ONE_MONTH: boolean;
+
+  @IsBoolean()
+  TWO_MONTHS: boolean;
+
+  @IsBoolean()
+  THREE_MONTHS: boolean;
+}
+
+export class ContractFrequencyRulesDto {
+  @IsBoolean()
+  THREE_DAYS_WEEK: boolean;
+
+  @IsBoolean()
+  FIVE_DAYS_WEEK: boolean;
+}
+
+export class ContractPricingRulesDto {
+  @IsIn([
+    'CONTRACT_PRICING_V1',
+  ])
+  model:
+    'CONTRACT_PRICING_V1';
 
   @ValidateNested()
-  @Type(() => OwnTransportPricingRulesDto)
-  OWN_TRANSPORT: OwnTransportPricingRulesDto;
+  @Type(
+    () =>
+      ContractDurationRulesDto,
+  )
+  durations:
+    ContractDurationRulesDto;
 
   @ValidateNested()
-  @Type(() => PublicTaxiPricingRulesDto)
-  PUBLIC_TAXI: PublicTaxiPricingRulesDto;
+  @Type(
+    () =>
+      ContractFrequencyRulesDto,
+  )
+  frequencies:
+    ContractFrequencyRulesDto;
 }
 
 export class CreatePricingPolicyDto {
@@ -121,6 +181,15 @@ export class CreatePricingPolicyDto {
   contractMinimumDailyMinutes?: number;
 
   @IsOptional()
+  @ValidateNested()
+  @Type(
+    () =>
+      ContractPricingRulesDto,
+  )
+  contractPricingRules?:
+    ContractPricingRulesDto;
+
+  @IsOptional()
   @IsInt()
   @Min(1)
   normalPaidDailyMinutes?: number;
@@ -145,8 +214,21 @@ export class CreatePricingPolicyDto {
 
   @IsOptional()
   @ValidateNested()
-  @Type(() => TransportPricingRulesDto)
-  transportPricingRules?: TransportPricingRulesDto;
+  @Type(
+    () =>
+      DistanceAllowanceRulesDto,
+  )
+  transportPricingRules?:
+    DistanceAllowanceRulesDto;
+
+  @IsOptional()
+  @ValidateNested()
+  @Type(
+    () =>
+      FinanceSettlementRulesDto,
+  )
+  financeSettlementRules?:
+    FinanceSettlementRulesDto;
 
   @IsOptional()
   @IsISO8601()

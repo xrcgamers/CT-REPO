@@ -1,22 +1,36 @@
 import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
-import { GestureHandlerRootView } from 'react-native-gesture-handler';
 
+import { RoleRouteGuard } from '@/components/navigation/RoleRouteGuard';
+import { AccessibilityProvider } from '@/context/accessibility-context';
 import { AuthProvider } from '@/context/auth-context';
+import { mobileTheme as theme } from '@/design';
+import { configureGlobalTypography } from '@/design/global-typography';
+
+configureGlobalTypography();
 
 export default function RootLayout() {
   return (
-    <GestureHandlerRootView style={{ flex: 1 }}>
-      <AuthProvider>
-        <StatusBar style="light" />
-        <Stack
-          screenOptions={{
-            headerShown: false,
-            animation: 'fade',
-            contentStyle: { backgroundColor: '#010310' },
-          }}
-        />
-      </AuthProvider>
-    </GestureHandlerRootView>
+    <AuthProvider>
+      <AccessibilityProvider>
+        <RoleRouteGuard>
+          <StatusBar style="dark" />
+
+          <Stack
+            screenOptions={{
+              headerShown: false,
+              contentStyle: {
+                backgroundColor: theme.colors.background,
+              },
+            }}
+          >
+            <Stack.Screen name="index" />
+            <Stack.Screen name="(auth)" />
+            <Stack.Screen name="(client)" />
+            <Stack.Screen name="(caretaker)" />
+          </Stack>
+        </RoleRouteGuard>
+      </AccessibilityProvider>
+    </AuthProvider>
   );
 }

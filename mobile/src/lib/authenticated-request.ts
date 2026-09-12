@@ -187,7 +187,7 @@ async function execute(
 }
 
 /**
- * Authenticated Caretake mobile request.
+ * Authenticated CareTake mobile request.
  *
  * - Always uses the latest stored access token.
  * - Refreshes automatically after a 401.
@@ -223,7 +223,7 @@ export async function authenticatedRequest<T>(
       );
   } catch {
     throw new ApiError(
-      'Could not reach Caretake. Check your connection and try again.',
+      'Could not reach CareTake. Check your connection and try again.',
       0,
     );
   }
@@ -277,7 +277,7 @@ export async function authenticatedRequest<T>(
       );
   } catch {
     throw new ApiError(
-      'Could not reach Caretake. Check your connection and try again.',
+      'Could not reach CareTake. Check your connection and try again.',
       0,
     );
   }

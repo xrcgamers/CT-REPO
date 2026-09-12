@@ -16,56 +16,53 @@ import {
   useState,
 } from 'react';
 
-import {
-  DataState,
-} from '@/components/data-state';
-import {
-  StaffShell,
-} from '@/components/staff-shell';
-import {
-  StatusBadge,
-} from '@/components/status-badge';
-import {
-  apiFetch,
-  postJson,
-} from '@/lib/api';
-import {
-  getStaffSession,
-} from '@/lib/auth';
+import { DataState } from '@/components/data-state';
+import { StaffShell } from '@/components/staff-shell';
+import { StatusBadge } from '@/components/status-badge';
+import { apiFetch, postJson } from '@/lib/api';
+import { getStaffSession } from '@/lib/auth';
 
 type PricingPolicyStatus =
   | 'DRAFT'
   | 'ACTIVE'
   | 'RETIRED';
 
-type BodaPricingRules = {
-  enabled: boolean;
-  minimumFare: number | null;
-  baseFare: number | null;
-  perKm: number | null;
-  perMinute: number | null;
-};
-
-type OwnTransportPricingRules = {
-  enabled: boolean;
-  minimumFare: number | null;
-  perKm: number | null;
-};
-
-type PublicTaxiFareBand = {
+type DistanceBand = {
+  minDistanceKm: number;
   maxDistanceKm: number;
-  fare: number;
+  clientTransportAmount: number;
+  caretakeTransportSubsidy: number;
+  caretakerTransportAllowance: number;
 };
 
-type PublicTaxiPricingRules = {
-  enabled: boolean;
-  fareBands: PublicTaxiFareBand[];
+type DistanceAllowanceRules = {
+  model: 'DISTANCE_ALLOWANCE_V1';
+  maxMatchingDistanceKm: number;
+  caretakerOfferTimeoutSeconds: number;
+  clientSearchCycleSeconds: number;
+  bands: DistanceBand[];
 };
 
-type TransportPricingRules = {
-  BODA: BodaPricingRules;
-  OWN_TRANSPORT: OwnTransportPricingRules;
-  PUBLIC_TAXI: PublicTaxiPricingRules;
+type ContractPricingRules = {
+  model: 'CONTRACT_PRICING_V1';
+
+  durations: {
+    ONE_MONTH: boolean;
+    TWO_MONTHS: boolean;
+    THREE_MONTHS: boolean;
+  };
+
+  frequencies: {
+    THREE_DAYS_WEEK: boolean;
+    FIVE_DAYS_WEEK: boolean;
+  };
+};
+
+type FinanceSettlementRules = {
+  thresholdAmount: number;
+  settlementDeadlineDays: number;
+  gracePeriodDays: number;
+  restrictMatchingWhenOverdue: boolean;
 };
 
 type PricingPolicy = {
@@ -82,26 +79,39 @@ type PricingPolicy = {
   fiveDayWeeklyRate: number;
 
   contractMinimumDailyMinutes: number;
+
   normalPaidDailyMinutes: number;
+
   freeDailyThresholdMinutes: number;
 
   contractOvertimeHourlyRate:
-    | number
-    | null;
+    number | null;
+
+  contractPricingRules:
+    ContractPricingRules |
+    Record<string, unknown> |
+    null;
 
   commissionPercent:
-    | string
-    | number
-    | null;
+    string | number | null;
 
-  effectiveFrom: string | null;
-  effectiveUntil: string | null;
+  effectiveFrom:
+    string | null;
 
-  notes: string | null;
+  effectiveUntil:
+    string | null;
+
+  notes:
+    string | null;
 
   transportPricingRules:
-    | TransportPricingRules
-    | null;
+    DistanceAllowanceRules |
+    Record<string, unknown> |
+    null;
+
+  financeSettlementRules?:
+    FinanceSettlementRules |
+    null;
 
   createdAt: string;
   updatedAt: string;
@@ -114,6 +124,7 @@ type ApiEnvelope<T> = {
 
 type DraftForm = {
   currency: string;
+
   standardHourlyRate: string;
   minimumBookingMinutes: string;
 
@@ -121,6 +132,7 @@ type DraftForm = {
   fiveDayWeeklyRate: string;
 
   contractMinimumDailyMinutes: string;
+
   normalPaidDailyMinutes: string;
   freeDailyThresholdMinutes: string;
 
@@ -128,473 +140,850 @@ type DraftForm = {
 
   commissionPercent: string;
 
-  bodaEnabled: boolean;
-  bodaMinimumFare: string;
-  bodaBaseFare: string;
-  bodaPerKm: string;
-  bodaPerMinute: string;
+  contractOneMonthEnabled: boolean;
+  contractTwoMonthsEnabled: boolean;
+  contractThreeMonthsEnabled: boolean;
 
-  ownTransportEnabled: boolean;
-  ownTransportMinimumFare: string;
-  ownTransportPerKm: string;
+  contractThreeDaysEnabled: boolean;
+  contractFiveDaysEnabled: boolean;
 
-  publicTaxiEnabled: boolean;
-  publicTaxiFareBands: PublicTaxiFareBand[];
+  band3to6: string;
+  band6to10: string;
+  band10to15: string;
+
+  settlementThresholdAmount: string;
+  settlementDeadlineDays: string;
+  settlementGracePeriodDays: string;
+
+  restrictMatchingWhenOverdue: boolean;
 
   notes: string;
 };
 
+const FIXED_NEARBY_ALLOWANCE =
+  2000;
+
+const MAX_DISTANCE_KM =
+  15;
+
+const OFFER_TIMEOUT_SECONDS =
+  60;
+
+const SEARCH_CYCLE_SECONDS =
+  300;
+
+const DEFAULT_CONTRACT_RULES:
+  ContractPricingRules = {
+    model:
+      'CONTRACT_PRICING_V1',
+
+    durations: {
+      ONE_MONTH:
+        true,
+
+      TWO_MONTHS:
+        true,
+
+      THREE_MONTHS:
+        true,
+    },
+
+    frequencies: {
+      THREE_DAYS_WEEK:
+        true,
+
+      FIVE_DAYS_WEEK:
+        true,
+    },
+  };
+
 const emptyForm: DraftForm = {
-  currency: 'UGX',
+  currency:
+    'UGX',
 
-  standardHourlyRate: '',
-  minimumBookingMinutes: '',
+  standardHourlyRate:
+    '',
 
-  threeDayWeeklyRate: '',
-  fiveDayWeeklyRate: '',
+  minimumBookingMinutes:
+    '',
 
-  contractMinimumDailyMinutes: '',
-  normalPaidDailyMinutes: '',
-  freeDailyThresholdMinutes: '',
+  threeDayWeeklyRate:
+    '',
 
-  contractOvertimeHourlyRate: '',
+  fiveDayWeeklyRate:
+    '',
 
-  commissionPercent: '',
+  contractMinimumDailyMinutes:
+    '',
 
-  bodaEnabled: false,
-  bodaMinimumFare: '',
-  bodaBaseFare: '',
-  bodaPerKm: '',
-  bodaPerMinute: '',
+  normalPaidDailyMinutes:
+    '',
 
-  ownTransportEnabled: false,
-  ownTransportMinimumFare: '',
-  ownTransportPerKm: '',
+  freeDailyThresholdMinutes:
+    '',
 
-  publicTaxiEnabled: false,
-  publicTaxiFareBands: [],
+  contractOvertimeHourlyRate:
+    '',
 
-  notes: '',
+  commissionPercent:
+    '',
+
+  contractOneMonthEnabled:
+    true,
+
+  contractTwoMonthsEnabled:
+    true,
+
+  contractThreeMonthsEnabled:
+    true,
+
+  contractThreeDaysEnabled:
+    true,
+
+  contractFiveDaysEnabled:
+    true,
+
+  band3to6:
+    '',
+
+  band6to10:
+    '',
+
+  band10to15:
+    '',
+
+  settlementThresholdAmount:
+    '50000',
+
+  settlementDeadlineDays:
+    '7',
+
+  settlementGracePeriodDays:
+    '2',
+
+  restrictMatchingWhenOverdue:
+    true,
+
+  notes:
+    '',
 };
 
+function asDistanceRules(
+  value:
+    PricingPolicy['transportPricingRules'],
+): DistanceAllowanceRules | null {
+  if (
+    !value ||
+    typeof value !==
+      'object'
+  ) {
+    return null;
+  }
+
+  const candidate =
+    value as
+      Partial<DistanceAllowanceRules>;
+
+  return (
+    candidate.model ===
+      'DISTANCE_ALLOWANCE_V1' &&
+    Array.isArray(
+      candidate.bands,
+    )
+  )
+    ? candidate as
+        DistanceAllowanceRules
+    : null;
+}
+
+function asContractRules(
+  value:
+    PricingPolicy['contractPricingRules'],
+): ContractPricingRules {
+  /*
+   * Existing policies created before this JSON field
+   * existed retain the original MVP1 offerings.
+   */
+  if (
+    !value ||
+    typeof value !==
+      'object'
+  ) {
+    return DEFAULT_CONTRACT_RULES;
+  }
+
+  const candidate =
+    value as
+      Partial<ContractPricingRules>;
+
+  if (
+    candidate.model !==
+      'CONTRACT_PRICING_V1' ||
+    !candidate.durations ||
+    !candidate.frequencies
+  ) {
+    return DEFAULT_CONTRACT_RULES;
+  }
+
+  return {
+    model:
+      'CONTRACT_PRICING_V1',
+
+    durations: {
+      ONE_MONTH:
+        candidate
+          .durations
+          .ONE_MONTH !==
+        false,
+
+      TWO_MONTHS:
+        candidate
+          .durations
+          .TWO_MONTHS !==
+        false,
+
+      THREE_MONTHS:
+        candidate
+          .durations
+          .THREE_MONTHS !==
+        false,
+    },
+
+    frequencies: {
+      THREE_DAYS_WEEK:
+        candidate
+          .frequencies
+          .THREE_DAYS_WEEK !==
+        false,
+
+      FIVE_DAYS_WEEK:
+        candidate
+          .frequencies
+          .FIVE_DAYS_WEEK !==
+        false,
+    },
+  };
+}
+
+function bandClientAmount(
+  rules:
+    DistanceAllowanceRules |
+    null,
+
+  maxDistanceKm:
+    number,
+) {
+  const band =
+    rules?.bands.find(
+      item =>
+        item.maxDistanceKm ===
+        maxDistanceKm,
+    );
+
+  return band
+    ? String(
+        band.clientTransportAmount,
+      )
+    : '';
+}
+
+function nonNegativeInteger(
+  value:
+    string,
+) {
+  if (
+    value.trim() ===
+    ''
+  ) {
+    return false;
+  }
+
+  const number =
+    Number(value);
+
+  return (
+    Number.isInteger(
+      number,
+    ) &&
+    number >= 0
+  );
+}
+
 export default function PricingPage() {
-  const session = getStaffSession();
+  const session =
+    getStaffSession();
 
   const isAdmin =
-  session?.user.role === 'ADMIN' ||
-  session?.user.role === 'SUPER_ADMIN';
+    session?.user.role ===
+      'ADMIN' ||
+    session?.user.role ===
+      'SUPER_ADMIN';
 
-const canManage =
-  session?.user.role === 'SUPER_ADMIN' ||
-  (
-    isAdmin &&
+  const canManage =
+    session?.user.role ===
+      'SUPER_ADMIN' ||
     (
-      session?.user.permissions ?? []
-    ).includes('PRICING_MANAGE')
-  );
+      isAdmin &&
+      (
+        session?.user.permissions ??
+        []
+      ).includes(
+        'PRICING_MANAGE',
+      )
+    );
 
   const [
     policies,
     setPolicies,
-  ] = useState<PricingPolicy[]>([]);
+  ] =
+    useState<PricingPolicy[]>(
+      [],
+    );
 
   const [
     loading,
     setLoading,
-  ] = useState(true);
+  ] =
+    useState(true);
 
   const [
     error,
     setError,
-  ] = useState('');
+  ] =
+    useState('');
 
   const [
     form,
     setForm,
-  ] = useState<DraftForm>(
-    emptyForm,
-  );
+  ] =
+    useState<DraftForm>(
+      emptyForm,
+    );
 
   const [
     formOpen,
     setFormOpen,
-  ] = useState(false);
+  ] =
+    useState(false);
 
   const [
     submitting,
     setSubmitting,
-  ] = useState(false);
+  ] =
+    useState(false);
 
   const [
     activatingId,
     setActivatingId,
-  ] = useState<string | null>(
-    null,
-  );
+  ] =
+    useState<
+      string | null
+    >(null);
 
   const [
     success,
     setSuccess,
-  ] = useState('');
+  ] =
+    useState('');
 
   const activePolicy =
     useMemo(
       () =>
         policies.find(
-          (policy) =>
+          policy =>
             policy.status ===
             'ACTIVE',
-        ) ?? null,
-      [policies],
+        ) ??
+        null,
+
+      [
+        policies,
+      ],
     );
 
   const loadPolicies =
-    useCallback(async () => {
-      if (!canManage) {
-        setLoading(false);
-        return;
-      }
+    useCallback(
+      async () => {
+        if (!canManage) {
+          setLoading(
+            false,
+          );
 
-      setLoading(true);
-      setError('');
+          return;
+        }
 
-      try {
-        const response =
-          await apiFetch<
-            ApiEnvelope<
-              PricingPolicy[]
-            >
-          >('/staff/pricing');
-
-        setPolicies(
-          response.data,
+        setLoading(
+          true,
         );
-      } catch (err) {
+
         setError(
-          err instanceof Error
-            ? err.message
-            : 'Unable to load pricing policies',
+          '',
         );
-      } finally {
-        setLoading(false);
-      }
-    }, [canManage]);
 
-  useEffect(() => {
-    void loadPolicies();
-  }, [loadPolicies]);
+        try {
+          const response =
+            await apiFetch<
+              ApiEnvelope<
+                PricingPolicy[]
+              >
+            >(
+              '/staff/pricing',
+            );
+
+          setPolicies(
+            response.data,
+          );
+        } catch (err) {
+          setError(
+            err instanceof Error
+              ? err.message
+              : 'Unable to load pricing policies',
+          );
+        } finally {
+          setLoading(
+            false,
+          );
+        }
+      },
+
+      [
+        canManage,
+      ],
+    );
+
+  useEffect(
+    () => {
+      void loadPolicies();
+    },
+    [
+      loadPolicies,
+    ],
+  );
 
   function openDraftForm() {
-    if (activePolicy) {
+    if (
+      activePolicy
+    ) {
+      const distanceRules =
+        asDistanceRules(
+          activePolicy
+            .transportPricingRules,
+        );
+
+      const contractRules =
+        asContractRules(
+          activePolicy
+            .contractPricingRules,
+        );
+
       setForm({
         currency:
           activePolicy.currency,
 
         standardHourlyRate:
           String(
-            activePolicy.standardHourlyRate,
+            activePolicy
+              .standardHourlyRate,
           ),
 
         minimumBookingMinutes:
           String(
-            activePolicy.minimumBookingMinutes,
+            activePolicy
+              .minimumBookingMinutes,
           ),
 
         threeDayWeeklyRate:
           String(
-            activePolicy.threeDayWeeklyRate,
+            activePolicy
+              .threeDayWeeklyRate,
           ),
 
         fiveDayWeeklyRate:
           String(
-            activePolicy.fiveDayWeeklyRate,
+            activePolicy
+              .fiveDayWeeklyRate,
           ),
 
         contractMinimumDailyMinutes:
           String(
-            activePolicy.contractMinimumDailyMinutes,
+            activePolicy
+              .contractMinimumDailyMinutes,
           ),
 
         normalPaidDailyMinutes:
           String(
-            activePolicy.normalPaidDailyMinutes,
+            activePolicy
+              .normalPaidDailyMinutes,
           ),
 
         freeDailyThresholdMinutes:
           String(
-            activePolicy.freeDailyThresholdMinutes,
+            activePolicy
+              .freeDailyThresholdMinutes,
           ),
 
         contractOvertimeHourlyRate:
-          activePolicy.contractOvertimeHourlyRate ===
+          activePolicy
+            .contractOvertimeHourlyRate ===
           null
             ? ''
             : String(
-                activePolicy.contractOvertimeHourlyRate,
+                activePolicy
+                  .contractOvertimeHourlyRate,
               ),
 
         commissionPercent:
-          activePolicy.commissionPercent ===
+          activePolicy
+            .commissionPercent ===
           null
             ? ''
             : String(
-                activePolicy.commissionPercent,
+                activePolicy
+                  .commissionPercent,
               ),
 
-        bodaEnabled:
-          activePolicy.transportPricingRules?.BODA.enabled ??
-          false,
-        bodaMinimumFare:
-          moneyToInput(
-            activePolicy.transportPricingRules?.BODA.minimumFare,
-          ),
-        bodaBaseFare:
-          moneyToInput(
-            activePolicy.transportPricingRules?.BODA.baseFare,
-          ),
-        bodaPerKm:
-          moneyToInput(
-            activePolicy.transportPricingRules?.BODA.perKm,
-          ),
-        bodaPerMinute:
-          moneyToInput(
-            activePolicy.transportPricingRules?.BODA.perMinute,
+        contractOneMonthEnabled:
+          contractRules
+            .durations
+            .ONE_MONTH,
+
+        contractTwoMonthsEnabled:
+          contractRules
+            .durations
+            .TWO_MONTHS,
+
+        contractThreeMonthsEnabled:
+          contractRules
+            .durations
+            .THREE_MONTHS,
+
+        contractThreeDaysEnabled:
+          contractRules
+            .frequencies
+            .THREE_DAYS_WEEK,
+
+        contractFiveDaysEnabled:
+          contractRules
+            .frequencies
+            .FIVE_DAYS_WEEK,
+
+        band3to6:
+          bandClientAmount(
+            distanceRules,
+            6,
           ),
 
-        ownTransportEnabled:
-          activePolicy.transportPricingRules?.OWN_TRANSPORT.enabled ??
-          false,
-        ownTransportMinimumFare:
-          moneyToInput(
-            activePolicy.transportPricingRules?.OWN_TRANSPORT.minimumFare,
-          ),
-        ownTransportPerKm:
-          moneyToInput(
-            activePolicy.transportPricingRules?.OWN_TRANSPORT.perKm,
+        band6to10:
+          bandClientAmount(
+            distanceRules,
+            10,
           ),
 
-        publicTaxiEnabled:
-          activePolicy.transportPricingRules?.PUBLIC_TAXI.enabled ??
-          false,
-        publicTaxiFareBands:
-          activePolicy.transportPricingRules?.PUBLIC_TAXI.fareBands?.map(
-            (band) => ({ ...band }),
-          ) ?? [],
+        band10to15:
+          bandClientAmount(
+            distanceRules,
+            15,
+          ),
 
-        notes: '',
+        settlementThresholdAmount:
+          String(
+            activePolicy
+              .financeSettlementRules
+              ?.thresholdAmount ??
+            50000,
+          ),
+
+        settlementDeadlineDays:
+          String(
+            activePolicy
+              .financeSettlementRules
+              ?.settlementDeadlineDays ??
+            7,
+          ),
+
+        settlementGracePeriodDays:
+          String(
+            activePolicy
+              .financeSettlementRules
+              ?.gracePeriodDays ??
+            2,
+          ),
+
+        restrictMatchingWhenOverdue:
+          activePolicy
+            .financeSettlementRules
+            ?.restrictMatchingWhenOverdue !==
+          false,
+
+        notes:
+          '',
       });
     } else {
-      setForm(emptyForm);
+      setForm({
+        ...emptyForm,
+      });
     }
 
-    setError('');
-    setSuccess('');
-    setFormOpen(true);
+    setError(
+      '',
+    );
+
+    setSuccess(
+      '',
+    );
+
+    setFormOpen(
+      true,
+    );
   }
 
-  function updateField<K extends keyof DraftForm>(
-    field: K,
-    value: DraftForm[K],
-  ) {
-    setForm((current) => ({
-      ...current,
-      [field]: value,
-    }));
-  }
+  function updateField<
+    K extends keyof DraftForm
+  >(
+    field:
+      K,
 
-  function positiveInteger(
-    value: string,
+    value:
+      DraftForm[K],
   ) {
-    const number =
-      Number(value);
-
-    return (
-      Number.isInteger(number) &&
-      number > 0
+    setForm(
+      current => ({
+        ...current,
+        [field]:
+          value,
+      }),
     );
   }
 
   const formError =
-    useMemo(() => {
-      if (
-        form.currency.trim().length !==
-        3
-      ) {
-        return 'Currency must be a 3-letter code.';
-      }
-
-      const requiredIntegerFields: Array<
-        [
-          keyof DraftForm,
-          string,
-        ]
-      > = [
-        [
-          'standardHourlyRate',
-          'Hourly rate',
-        ],
-        [
-          'minimumBookingMinutes',
-          'Minimum booking duration',
-        ],
-        [
-          'threeDayWeeklyRate',
-          '3-day weekly rate',
-        ],
-        [
-          'fiveDayWeeklyRate',
-          '5-day weekly rate',
-        ],
-        [
-          'contractMinimumDailyMinutes',
-          'Contract minimum daily minutes',
-        ],
-        [
-          'normalPaidDailyMinutes',
-          'Normal paid daily minutes',
-        ],
-        [
-          'freeDailyThresholdMinutes',
-          'Free daily threshold',
-        ],
-      ];
-
-      for (
-        const [
-          field,
-          label,
-        ] of requiredIntegerFields
-      ) {
-       if (
-  !positiveInteger(
-    String(form[field]),
-  )
-) {
-          return `${label} must be a positive whole number.`;
+    useMemo(
+      () => {
+        if (
+          form.currency
+            .trim()
+            .length !==
+          3
+        ) {
+          return 'Currency must be a 3-letter code.';
         }
-      }
 
-      if (
-        form.contractOvertimeHourlyRate &&
-        !positiveInteger(
-          form.contractOvertimeHourlyRate,
-        )
-      ) {
-        return 'Overtime hourly rate must be a positive whole number.';
-      }
+        if (
+          !form.contractOneMonthEnabled &&
+          !form.contractTwoMonthsEnabled &&
+          !form.contractThreeMonthsEnabled
+        ) {
+          return 'Enable at least one contract duration.';
+        }
 
-      if (
-        form.commissionPercent
-      ) {
-        const commission =
+        if (
+          !form.contractThreeDaysEnabled &&
+          !form.contractFiveDaysEnabled
+        ) {
+          return 'Enable at least one contract weekly schedule.';
+        }
+
+        const requiredPositive:
+          Array<
+            [
+              keyof DraftForm,
+              string,
+            ]
+          > = [
+            [
+              'standardHourlyRate',
+              'Hourly rate',
+            ],
+
+            [
+              'minimumBookingMinutes',
+              'Minimum booking duration',
+            ],
+
+            [
+              'threeDayWeeklyRate',
+              '3-day weekly rate',
+            ],
+
+            [
+              'fiveDayWeeklyRate',
+              '5-day weekly rate',
+            ],
+
+            [
+              'contractMinimumDailyMinutes',
+              'Contract minimum daily minutes',
+            ],
+
+            [
+              'normalPaidDailyMinutes',
+              'Normal paid daily minutes',
+            ],
+
+            [
+              'freeDailyThresholdMinutes',
+              'Free daily threshold',
+            ],
+          ];
+
+        for (
+          const [
+            field,
+            label,
+          ]
+          of requiredPositive
+        ) {
+          const value =
+            Number(
+              form[field],
+            );
+
+          if (
+            !Number.isInteger(
+              value,
+            ) ||
+            value <= 0
+          ) {
+            return `${label} must be a positive whole number.`;
+          }
+        }
+
+        if (
+          form.contractOvertimeHourlyRate &&
+          (
+            !Number.isInteger(
+              Number(
+                form.contractOvertimeHourlyRate,
+              ),
+            ) ||
+            Number(
+              form.contractOvertimeHourlyRate,
+            ) <= 0
+          )
+        ) {
+          return 'Overtime hourly rate must be a positive whole number.';
+        }
+
+        if (
+          form.commissionPercent
+        ) {
+          const commission =
+            Number(
+              form.commissionPercent,
+            );
+
+          if (
+            Number.isNaN(
+              commission,
+            ) ||
+            commission < 0 ||
+            commission > 100
+          ) {
+            return 'Commission must be between 0 and 100%.';
+          }
+        }
+
+        if (
           Number(
-            form.commissionPercent,
+            form.contractMinimumDailyMinutes,
+          ) >
+          Number(
+            form.normalPaidDailyMinutes,
+          )
+        ) {
+          return 'Contract minimum daily minutes cannot exceed normal paid daily minutes.';
+        }
+
+        if (
+          Number(
+            form.normalPaidDailyMinutes,
+          ) >
+          Number(
+            form.freeDailyThresholdMinutes,
+          )
+        ) {
+          return 'Normal paid daily minutes cannot exceed the free daily threshold.';
+        }
+
+        for (
+          const [
+            value,
+            label,
+          ]
+          of [
+            [
+              form.band3to6,
+              '>3–6 km client transport amount',
+            ],
+
+            [
+              form.band6to10,
+              '>6–10 km client transport amount',
+            ],
+
+            [
+              form.band10to15,
+              '>10–15 km client transport amount',
+            ],
+          ] as const
+        ) {
+          if (
+            !nonNegativeInteger(
+              value,
+            )
+          ) {
+            return `${label} must be a non-negative whole UGX amount.`;
+          }
+        }
+
+        if (
+          !nonNegativeInteger(
+            form.settlementThresholdAmount,
+          )
+        ) {
+          return 'Commission restriction threshold must be a non-negative whole UGX amount.';
+        }
+
+        const deadline =
+          Number(
+            form.settlementDeadlineDays,
           );
 
         if (
-          Number.isNaN(
-            commission,
+          !Number.isInteger(
+            deadline,
           ) ||
-          commission < 0 ||
-          commission > 100
+          deadline < 1 ||
+          deadline > 30
         ) {
-          return 'Commission must be between 0 and 100%.';
-        }
-      }
-
-      const minimum =
-        Number(
-          form.contractMinimumDailyMinutes,
-        );
-
-      const normal =
-        Number(
-          form.normalPaidDailyMinutes,
-        );
-
-      const free =
-        Number(
-          form.freeDailyThresholdMinutes,
-        );
-
-      if (
-        minimum > normal
-      ) {
-        return 'Contract minimum daily minutes cannot exceed normal paid daily minutes.';
-      }
-
-      if (
-        normal > free
-      ) {
-        return 'Normal paid daily minutes cannot exceed the free daily threshold.';
-      }
-
-      if (form.bodaEnabled) {
-        const fields = [
-          ['Boda minimum fare', form.bodaMinimumFare],
-          ['Boda base fare', form.bodaBaseFare],
-          ['Boda per-km charge', form.bodaPerKm],
-          ['Boda per-minute charge', form.bodaPerMinute],
-        ] as const;
-
-        for (const [label, value] of fields) {
-          if (!nonNegativeInteger(value)) {
-            return `${label} must be a non-negative whole UGX amount.`;
-          }
-        }
-      }
-
-      if (form.ownTransportEnabled) {
-        const fields = [
-          ['Own transport minimum allowance', form.ownTransportMinimumFare],
-          ['Own transport per-km allowance', form.ownTransportPerKm],
-        ] as const;
-
-        for (const [label, value] of fields) {
-          if (!nonNegativeInteger(value)) {
-            return `${label} must be a non-negative whole UGX amount.`;
-          }
-        }
-      }
-
-      if (form.publicTaxiEnabled) {
-        if (form.publicTaxiFareBands.length === 0) {
-          return 'Add at least one public taxi fare band or disable Public Taxi pricing.';
+          return 'Settlement deadline must be between 1 and 30 days.';
         }
 
-        let previousMaxDistanceKm = 0;
+        const grace =
+          Number(
+            form.settlementGracePeriodDays,
+          );
 
-        for (const band of form.publicTaxiFareBands) {
-          if (
-            !Number.isFinite(band.maxDistanceKm) ||
-            band.maxDistanceKm <= 0
-          ) {
-            return 'Every public taxi maximum distance must be greater than 0 km.';
-          }
-
-          if (
-            band.maxDistanceKm <= previousMaxDistanceKm
-          ) {
-            return 'Public taxi fare bands must be ordered by increasing maximum distance.';
-          }
-
-          if (
-            !Number.isInteger(band.fare) ||
-            band.fare < 0
-          ) {
-            return 'Every public taxi fare must be a non-negative whole UGX amount.';
-          }
-
-          previousMaxDistanceKm =
-            band.maxDistanceKm;
+        if (
+          !Number.isInteger(
+            grace,
+          ) ||
+          grace < 0 ||
+          grace > 30
+        ) {
+          return 'Settlement grace period must be between 0 and 30 days.';
         }
-      }
 
-      return '';
-    }, [form]);
+        return '';
+      },
+
+      [
+        form,
+      ],
+    );
 
   async function createDraft(
-    event: FormEvent,
+    event:
+      FormEvent,
   ) {
     event.preventDefault();
 
@@ -605,13 +994,129 @@ const canManage =
       return;
     }
 
-    setSubmitting(true);
-    setError('');
-    setSuccess('');
+    setSubmitting(
+      true,
+    );
+
+    setError(
+      '',
+    );
+
+    setSuccess(
+      '',
+    );
+
+    const fartherBand = (
+      minDistanceKm:
+        number,
+
+      maxDistanceKm:
+        number,
+
+      value:
+        string,
+    ): DistanceBand => {
+      const amount =
+        Number(value);
+
+      return {
+        minDistanceKm,
+
+        maxDistanceKm,
+
+        clientTransportAmount:
+          amount,
+
+        caretakeTransportSubsidy:
+          0,
+
+        caretakerTransportAllowance:
+          amount,
+      };
+    };
+
+    const transportPricingRules:
+      DistanceAllowanceRules = {
+        model:
+          'DISTANCE_ALLOWANCE_V1',
+
+        maxMatchingDistanceKm:
+          MAX_DISTANCE_KM,
+
+        caretakerOfferTimeoutSeconds:
+          OFFER_TIMEOUT_SECONDS,
+
+        clientSearchCycleSeconds:
+          SEARCH_CYCLE_SECONDS,
+
+        bands: [
+          {
+            minDistanceKm:
+              0,
+
+            maxDistanceKm:
+              3,
+
+            clientTransportAmount:
+              0,
+
+            caretakeTransportSubsidy:
+              FIXED_NEARBY_ALLOWANCE,
+
+            caretakerTransportAllowance:
+              FIXED_NEARBY_ALLOWANCE,
+          },
+
+          fartherBand(
+            3,
+            6,
+            form.band3to6,
+          ),
+
+          fartherBand(
+            6,
+            10,
+            form.band6to10,
+          ),
+
+          fartherBand(
+            10,
+            15,
+            form.band10to15,
+          ),
+        ],
+      };
+
+    const contractPricingRules:
+      ContractPricingRules = {
+        model:
+          'CONTRACT_PRICING_V1',
+
+        durations: {
+          ONE_MONTH:
+            form.contractOneMonthEnabled,
+
+          TWO_MONTHS:
+            form.contractTwoMonthsEnabled,
+
+          THREE_MONTHS:
+            form.contractThreeMonthsEnabled,
+        },
+
+        frequencies: {
+          THREE_DAYS_WEEK:
+            form.contractThreeDaysEnabled,
+
+          FIVE_DAYS_WEEK:
+            form.contractFiveDaysEnabled,
+        },
+      };
 
     try {
       await postJson<
-        ApiEnvelope<PricingPolicy>
+        ApiEnvelope<
+          PricingPolicy
+        >
       >(
         '/staff/pricing',
         {
@@ -645,6 +1150,8 @@ const canManage =
               form.contractMinimumDailyMinutes,
             ),
 
+          contractPricingRules,
+
           normalPaidDailyMinutes:
             Number(
               form.normalPaidDailyMinutes,
@@ -655,52 +1162,58 @@ const canManage =
               form.freeDailyThresholdMinutes,
             ),
 
-          ...(form.contractOvertimeHourlyRate
-            ? {
-                contractOvertimeHourlyRate:
-                  Number(
-                    form.contractOvertimeHourlyRate,
-                  ),
-              }
-            : {}),
+          ...(
+            form.contractOvertimeHourlyRate
+              ? {
+                  contractOvertimeHourlyRate:
+                    Number(
+                      form.contractOvertimeHourlyRate,
+                    ),
+                }
+              : {}
+          ),
 
-          ...(form.commissionPercent
-            ? {
-                commissionPercent:
-                  Number(
-                    form.commissionPercent,
-                  ),
-              }
-            : {}),
+          ...(
+            form.commissionPercent
+              ? {
+                  commissionPercent:
+                    Number(
+                      form.commissionPercent,
+                    ),
+                }
+              : {}
+          ),
 
-          transportPricingRules: {
-            BODA: {
-              enabled: form.bodaEnabled,
-              minimumFare: nullableMoneyInput(form.bodaMinimumFare),
-              baseFare: nullableMoneyInput(form.bodaBaseFare),
-              perKm: nullableMoneyInput(form.bodaPerKm),
-              perMinute: nullableMoneyInput(form.bodaPerMinute),
-            },
-            OWN_TRANSPORT: {
-              enabled: form.ownTransportEnabled,
-              minimumFare: nullableMoneyInput(form.ownTransportMinimumFare),
-              perKm: nullableMoneyInput(form.ownTransportPerKm),
-            },
-            PUBLIC_TAXI: {
-              enabled: form.publicTaxiEnabled,
-              fareBands: form.publicTaxiFareBands.map((band) => ({
-                maxDistanceKm: band.maxDistanceKm,
-                fare: band.fare,
-              })),
-            },
+          transportPricingRules,
+
+          financeSettlementRules: {
+            thresholdAmount:
+              Number(
+                form.settlementThresholdAmount,
+              ),
+
+            settlementDeadlineDays:
+              Number(
+                form.settlementDeadlineDays,
+              ),
+
+            gracePeriodDays:
+              Number(
+                form.settlementGracePeriodDays,
+              ),
+
+            restrictMatchingWhenOverdue:
+              form.restrictMatchingWhenOverdue,
           },
 
-          ...(form.notes.trim()
-            ? {
-                notes:
-                  form.notes.trim(),
-              }
-            : {}),
+          ...(
+            form.notes.trim()
+              ? {
+                  notes:
+                    form.notes.trim(),
+                }
+              : {}
+          ),
         },
       );
 
@@ -708,7 +1221,9 @@ const canManage =
         'New pricing draft created. Review it before activation.',
       );
 
-      setFormOpen(false);
+      setFormOpen(
+        false,
+      );
 
       await loadPolicies();
     } catch (err) {
@@ -718,23 +1233,94 @@ const canManage =
           : 'Unable to create pricing draft',
       );
     } finally {
-      setSubmitting(false);
+      setSubmitting(
+        false,
+      );
     }
   }
 
   async function activatePolicy(
-    policy: PricingPolicy,
+    policy:
+      PricingPolicy,
   ) {
     if (
       activatingId ||
-      policy.status !== 'DRAFT'
+      policy.status !==
+        'DRAFT'
     ) {
       return;
     }
 
+    const distanceRules =
+      asDistanceRules(
+        policy.transportPricingRules,
+      );
+
+    if (!distanceRules) {
+      setError(
+        `Pricing policy v${policy.version} uses the retired transport-mode format. Create a new distance-allowance draft before activation.`,
+      );
+
+      return;
+    }
+
+    const contractRules =
+      asContractRules(
+        policy.contractPricingRules,
+      );
+
+    const enabledDurations = [
+      contractRules
+        .durations
+        .ONE_MONTH
+        ? '1 month'
+        : null,
+
+      contractRules
+        .durations
+        .TWO_MONTHS
+        ? '2 months'
+        : null,
+
+      contractRules
+        .durations
+        .THREE_MONTHS
+        ? '3 months'
+        : null,
+    ]
+      .filter(Boolean)
+      .join(', ');
+
+    const enabledSchedules = [
+      contractRules
+        .frequencies
+        .THREE_DAYS_WEEK
+        ? '3 days/week'
+        : null,
+
+      contractRules
+        .frequencies
+        .FIVE_DAYS_WEEK
+        ? '5 days/week'
+        : null,
+    ]
+      .filter(Boolean)
+      .join(', ');
+
     const confirmed =
       window.confirm(
-        `Activate pricing policy v${policy.version}?\n\nThis will retire the current active policy. Existing booking pricing snapshots will not change.`,
+        [
+          `Review and activate pricing policy v${policy.version}?`,
+          '',
+          `Contract durations: ${enabledDurations}`,
+          `Contract schedules: ${enabledSchedules}`,
+          '',
+          'Confirm the care rates, contract offerings, commission, settlement controls and distance-band amounts before activation.',
+          '',
+          'This will retire the current active policy. Existing booking and contract pricing snapshots will not change.',
+        ].join(
+          '\n',
+        ),
       );
 
     if (!confirmed) {
@@ -745,12 +1331,19 @@ const canManage =
       policy.id,
     );
 
-    setError('');
-    setSuccess('');
+    setError(
+      '',
+    );
+
+    setSuccess(
+      '',
+    );
 
     try {
       await postJson<
-        ApiEnvelope<PricingPolicy>
+        ApiEnvelope<
+          PricingPolicy
+        >
       >(
         `/staff/pricing/${policy.id}/activate`,
         {},
@@ -782,16 +1375,17 @@ const canManage =
       >
         <section className="panel">
           <div className="panel-heading">
-            <h2>Access denied</h2>
+            <h2>
+              Access denied
+            </h2>
+
             <ShieldCheck
               size={20}
             />
           </div>
 
           <p className="muted">
-            This area requires an
-            Administrator account with
-            PRICING_MANAGE permission.
+            This area requires an Administrator account with PRICING_MANAGE permission.
           </p>
         </section>
       </StaffShell>
@@ -801,7 +1395,7 @@ const canManage =
   return (
     <StaffShell
       title="Pricing & Commission"
-      subtitle="Versioned pricing policy controls. Changes never rewrite historical booking prices."
+      subtitle="Versioned pricing policy controls. Changes never rewrite historical booking or contract prices."
     >
       <div className="stack">
         {error && (
@@ -819,7 +1413,9 @@ const canManage =
               />
             </div>
 
-            <p>{error}</p>
+            <p>
+              {error}
+            </p>
           </div>
         )}
 
@@ -838,7 +1434,9 @@ const canManage =
               />
             </div>
 
-            <p>{success}</p>
+            <p>
+              {success}
+            </p>
           </div>
         )}
 
@@ -846,33 +1444,46 @@ const canManage =
           loading={loading}
           error=""
         >
-          {activePolicy && (
-            <ActivePolicyPanel
-              policy={
-                activePolicy
-              }
-              onCreateDraft={
-                openDraftForm
-              }
-            />
-          )}
+          {activePolicy
+            ? (
+              <ActivePolicyPanel
+                policy={
+                  activePolicy
+                }
+                onCreateDraft={
+                  openDraftForm
+                }
+              />
+            )
+            : !loading
+              ? (
+                <section className="panel">
+                  <div className="panel-heading">
+                    <h2>
+                      No active pricing policy
+                    </h2>
 
-          {!activePolicy &&
-            !loading && (
-              <section className="panel">
-                <div className="panel-heading">
-                  <h2>
-                    No active pricing policy
-                  </h2>
-                </div>
+                    <button
+                      className="primary-button"
+                      type="button"
+                      onClick={
+                        openDraftForm
+                      }
+                    >
+                      <Plus
+                        size={17}
+                      />
+                      {' '}
+                      New pricing version
+                    </button>
+                  </div>
 
-                <p className="muted">
-                  Caretake currently has
-                  no active pricing
-                  policy.
-                </p>
-              </section>
-            )}
+                  <p className="muted">
+                    Caretake currently has no active pricing policy.
+                  </p>
+                </section>
+              )
+              : null}
 
           {formOpen && (
             <PricingForm
@@ -886,10 +1497,11 @@ const canManage =
               onChange={
                 updateField
               }
-              onCancel={() =>
-                setFormOpen(
-                  false,
-                )
+              onCancel={
+                () =>
+                  setFormOpen(
+                    false,
+                  )
               }
               onSubmit={
                 createDraft
@@ -905,10 +1517,7 @@ const canManage =
                 </h2>
 
                 <p className="muted">
-                  Drafts can be reviewed
-                  before activation.
-                  Retired versions remain
-                  available for audit.
+                  Drafts can be reviewed before activation. Retired versions remain available for audit.
                 </p>
               </div>
 
@@ -918,36 +1527,38 @@ const canManage =
             </div>
 
             {policies.length ===
-            0 ? (
-              <p className="muted">
-                No pricing policies
-                found.
-              </p>
-            ) : (
-              <div className="queue-list">
-                {policies.map(
-                  (policy) => (
-                    <PolicyRow
-                      key={
-                        policy.id
-                      }
-                      policy={
-                        policy
-                      }
-                      activating={
-                        activatingId ===
-                        policy.id
-                      }
-                      onActivate={() =>
-                        activatePolicy(
-                          policy,
-                        )
-                      }
-                    />
-                  ),
-                )}
-              </div>
-            )}
+            0
+              ? (
+                <p className="muted">
+                  No pricing policies found.
+                </p>
+              )
+              : (
+                <div className="queue-list">
+                  {policies.map(
+                    policy => (
+                      <PolicyRow
+                        key={
+                          policy.id
+                        }
+                        policy={
+                          policy
+                        }
+                        activating={
+                          activatingId ===
+                          policy.id
+                        }
+                        onActivate={
+                          () =>
+                            activatePolicy(
+                              policy,
+                            )
+                        }
+                      />
+                    ),
+                  )}
+                </div>
+              )}
           </section>
         </DataState>
       </div>
@@ -959,21 +1570,32 @@ function ActivePolicyPanel({
   policy,
   onCreateDraft,
 }: {
-  policy: PricingPolicy;
-  onCreateDraft: () => void;
+  policy:
+    PricingPolicy;
+
+  onCreateDraft:
+    () => void;
 }) {
+  const distanceRules =
+    asDistanceRules(
+      policy.transportPricingRules,
+    );
+
+  const contractRules =
+    asContractRules(
+      policy.contractPricingRules,
+    );
+
   return (
     <section className="panel">
       <div className="panel-heading">
         <div>
           <h2>
-            Active policy v
-            {policy.version}
+            Active policy v{policy.version}
           </h2>
 
           <p className="muted">
-            Current rates used for new
-            Caretake pricing snapshots.
+            Current rates and offerings used for new Caretake pricing snapshots.
           </p>
         </div>
 
@@ -984,7 +1606,10 @@ function ActivePolicyPanel({
             onCreateDraft
           }
         >
-          <Plus size={17} />
+          <Plus
+            size={17}
+          />
+          {' '}
           New pricing version
         </button>
       </div>
@@ -992,22 +1617,54 @@ function ActivePolicyPanel({
       <div className="pricing-summary-grid">
         <Metric
           label="Hourly care"
-          value={`${policy.currency} ${policy.standardHourlyRate.toLocaleString()}`}
+          value={
+            `${policy.currency} ${policy.standardHourlyRate.toLocaleString()}`
+          }
         />
 
         <Metric
           label="Minimum booking"
-          value={`${policy.minimumBookingMinutes} min`}
+          value={
+            `${policy.minimumBookingMinutes} min`
+          }
         />
 
         <Metric
           label="3 days / week"
-          value={`${policy.currency} ${policy.threeDayWeeklyRate.toLocaleString()}`}
+          value={
+            contractRules
+              .frequencies
+              .THREE_DAYS_WEEK
+              ? `${policy.currency} ${policy.threeDayWeeklyRate.toLocaleString()}`
+              : 'Disabled'
+          }
         />
 
         <Metric
           label="5 days / week"
-          value={`${policy.currency} ${policy.fiveDayWeeklyRate.toLocaleString()}`}
+          value={
+            contractRules
+              .frequencies
+              .FIVE_DAYS_WEEK
+              ? `${policy.currency} ${policy.fiveDayWeeklyRate.toLocaleString()}`
+              : 'Disabled'
+          }
+        />
+
+        <Metric
+          label="Contract durations"
+          value={
+            contractDurationSummary(
+              contractRules,
+            )
+          }
+        />
+
+        <Metric
+          label="Contract minimum"
+          value={
+            `${policy.contractMinimumDailyMinutes} min/day`
+          }
         />
 
         <Metric
@@ -1021,8 +1678,37 @@ function ActivePolicyPanel({
         />
 
         <Metric
-          label="Transport"
-          value={transportSummary(policy.transportPricingRules)}
+          label="Settlement threshold"
+          value={
+            `${policy.currency} ${(policy.financeSettlementRules?.thresholdAmount ?? 50000).toLocaleString()}`
+          }
+        />
+
+        <Metric
+          label="Settlement timing"
+          value={
+            `${policy.financeSettlementRules?.settlementDeadlineDays ?? 7}d + ${policy.financeSettlementRules?.gracePeriodDays ?? 2}d grace`
+          }
+        />
+
+        <Metric
+          label="Overdue matching"
+          value={
+            policy.financeSettlementRules
+              ?.restrictMatchingWhenOverdue ===
+            false
+              ? 'Allowed'
+              : 'Restricted at threshold'
+          }
+        />
+
+        <Metric
+          label="Matching & transport"
+          value={
+            distanceRules
+              ? `Distance allowance · max ${distanceRules.maxMatchingDistanceKm} km`
+              : 'Legacy transport policy'
+          }
         />
 
         <Metric
@@ -1032,7 +1718,216 @@ function ActivePolicyPanel({
           }
         />
       </div>
+
+      <ContractOfferingSummary
+        rules={
+          contractRules
+        }
+        policy={
+          policy
+        }
+      />
+
+      {distanceRules && (
+        <DistanceBandSummary
+          rules={
+            distanceRules
+          }
+          currency={
+            policy.currency
+          }
+        />
+      )}
     </section>
+  );
+}
+
+function ContractOfferingSummary({
+  rules,
+  policy,
+}: {
+  rules:
+    ContractPricingRules;
+
+  policy:
+    PricingPolicy;
+}) {
+  return (
+    <div className="pricing-transport-summary">
+      <div className="panel-heading">
+        <div>
+          <h3>
+            Contract Offerings
+          </h3>
+
+          <p className="muted">
+            These offerings are available for new Client contracts under this policy version.
+          </p>
+        </div>
+      </div>
+
+      <div className="pricing-band-grid">
+        <OfferingCard
+          label="1 month"
+          enabled={
+            rules
+              .durations
+              .ONE_MONTH
+          }
+        />
+
+        <OfferingCard
+          label="2 months"
+          enabled={
+            rules
+              .durations
+              .TWO_MONTHS
+          }
+        />
+
+        <OfferingCard
+          label="3 months"
+          enabled={
+            rules
+              .durations
+              .THREE_MONTHS
+          }
+        />
+
+        <OfferingCard
+          label="3 days / week"
+          enabled={
+            rules
+              .frequencies
+              .THREE_DAYS_WEEK
+          }
+          detail={
+            `${policy.currency} ${policy.threeDayWeeklyRate.toLocaleString()} / week`
+          }
+        />
+
+        <OfferingCard
+          label="5 days / week"
+          enabled={
+            rules
+              .frequencies
+              .FIVE_DAYS_WEEK
+          }
+          detail={
+            `${policy.currency} ${policy.fiveDayWeeklyRate.toLocaleString()} / week`
+          }
+        />
+      </div>
+    </div>
+  );
+}
+
+function OfferingCard({
+  label,
+  enabled,
+  detail,
+}: {
+  label:
+    string;
+
+  enabled:
+    boolean;
+
+  detail?:
+    string;
+}) {
+  return (
+    <div className="pricing-band-card">
+      <strong>
+        {label}
+      </strong>
+
+      <span>
+        {enabled
+          ? 'Enabled'
+          : 'Disabled'}
+      </span>
+
+      {detail && (
+        <span>
+          {detail}
+        </span>
+      )}
+    </div>
+  );
+}
+
+function DistanceBandSummary({
+  rules,
+  currency,
+}: {
+  rules:
+    DistanceAllowanceRules;
+
+  currency:
+    string;
+}) {
+  return (
+    <div className="pricing-transport-summary">
+      <div className="panel-heading">
+        <div>
+          <h3>
+            Matching & Transport Allowance
+          </h3>
+
+          <p className="muted">
+            Caretakers are matched by travel distance, not transport mode.
+          </p>
+        </div>
+      </div>
+
+      <div className="pricing-band-grid">
+        {rules.bands.map(
+          band => (
+            <div
+              className="pricing-band-card"
+              key={
+                band.maxDistanceKm
+              }
+            >
+              <strong>
+                {band.minDistanceKm ===
+                0
+                  ? '0–3'
+                  : `>${band.minDistanceKm}–${band.maxDistanceKm}`}
+                {' '}
+                km
+              </strong>
+
+              <span>
+                Client:{' '}
+                {currency}{' '}
+                {band.clientTransportAmount.toLocaleString()}
+              </span>
+
+              <span>
+                CT allowance:{' '}
+                {currency}{' '}
+                {band.caretakerTransportAllowance.toLocaleString()}
+              </span>
+
+              {band.caretakeTransportSubsidy >
+                0 && (
+                <span>
+                  Caretake subsidy:{' '}
+                  {currency}{' '}
+                  {band.caretakeTransportSubsidy.toLocaleString()}
+                </span>
+              )}
+            </div>
+          ),
+        )}
+      </div>
+
+      <p className="muted pricing-policy-note">
+        CT offer: {rules.caretakerOfferTimeoutSeconds}s · client search cycle: {Math.round(rules.clientSearchCycleSeconds / 60)} min · maximum eligible distance: {rules.maxMatchingDistanceKm} km.
+      </p>
+    </div>
   );
 }
 
@@ -1044,17 +1939,33 @@ function PricingForm({
   onCancel,
   onSubmit,
 }: {
-  form: DraftForm;
-  formError: string;
-  submitting: boolean;
-  onChange: <K extends keyof DraftForm>(
-    field: K,
-    value: DraftForm[K],
-  ) => void;
-  onCancel: () => void;
-  onSubmit: (
-    event: FormEvent,
-  ) => void;
+  form:
+    DraftForm;
+
+  formError:
+    string;
+
+  submitting:
+    boolean;
+
+  onChange:
+    <
+      K extends keyof DraftForm
+    >(
+      field:
+        K,
+      value:
+        DraftForm[K],
+    ) => void;
+
+  onCancel:
+    () => void;
+
+  onSubmit:
+    (
+      event:
+        FormEvent,
+    ) => void;
 }) {
   return (
     <section className="panel">
@@ -1065,238 +1976,469 @@ function PricingForm({
           </h2>
 
           <p className="muted">
-            A draft has no effect on
-            customers until an Admin
-            activates it.
+            A draft has no effect on Clients or Caretakers until an Admin activates it.
           </p>
         </div>
       </div>
 
       <form
         className="stack"
-        onSubmit={onSubmit}
+        onSubmit={
+          onSubmit
+        }
       >
-        <div className="pricing-form-grid">
-          <Field
-            label="Currency"
-            value={
-              form.currency
-            }
-            onChange={(value) =>
-              onChange(
-                'currency',
-                value,
-              )
-            }
-            helper="ISO currency code. Caretake currently uses UGX."
-          />
+        <section className="pricing-section">
+          <h3>
+            Care pricing
+          </h3>
 
-          <Field
-            label="Hourly rate"
-            value={
-              form.standardHourlyRate
-            }
-            onChange={(value) =>
-              onChange(
-                'standardHourlyRate',
-                value,
-              )
-            }
-            type="number"
-            helper="Base individual booking price per hour."
-          />
+          <div className="pricing-form-grid">
+            <Field
+              label="Currency"
+              value={
+                form.currency
+              }
+              onChange={
+                value =>
+                  onChange(
+                    'currency',
+                    value,
+                  )
+              }
+            />
 
-          <Field
-            label="Minimum booking (minutes)"
-            value={
-              form.minimumBookingMinutes
-            }
-            onChange={(value) =>
-              onChange(
-                'minimumBookingMinutes',
-                value,
-              )
-            }
-            type="number"
-          />
+            <Field
+              label="Hourly care rate"
+              value={
+                form.standardHourlyRate
+              }
+              onChange={
+                value =>
+                  onChange(
+                    'standardHourlyRate',
+                    value,
+                  )
+              }
+              type="number"
+            />
 
-          <Field
-            label="3-day weekly contract"
-            value={
-              form.threeDayWeeklyRate
-            }
-            onChange={(value) =>
-              onChange(
-                'threeDayWeeklyRate',
-                value,
-              )
-            }
-            type="number"
-          />
+            <Field
+              label="Minimum booking (minutes)"
+              value={
+                form.minimumBookingMinutes
+              }
+              onChange={
+                value =>
+                  onChange(
+                    'minimumBookingMinutes',
+                    value,
+                  )
+              }
+              type="number"
+            />
 
-          <Field
-            label="5-day weekly contract"
-            value={
-              form.fiveDayWeeklyRate
-            }
-            onChange={(value) =>
-              onChange(
-                'fiveDayWeeklyRate',
-                value,
-              )
-            }
-            type="number"
-          />
+            <Field
+              label="Commission (%)"
+              value={
+                form.commissionPercent
+              }
+              onChange={
+                value =>
+                  onChange(
+                    'commissionPercent',
+                    value,
+                  )
+              }
+              type="number"
+              step="0.01"
+              optional
+            />
+          </div>
+        </section>
 
-          <Field
-            label="Contract minimum daily minutes"
-            value={
-              form.contractMinimumDailyMinutes
-            }
-            onChange={(value) =>
-              onChange(
-                'contractMinimumDailyMinutes',
-                value,
-              )
-            }
-            type="number"
-          />
+        <section className="pricing-section">
+          <h3>
+            Caretaker commission settlement
+          </h3>
 
-          <Field
-            label="Normal paid daily minutes"
-            value={
-              form.normalPaidDailyMinutes
-            }
-            onChange={(value) =>
-              onChange(
-                'normalPaidDailyMinutes',
-                value,
-              )
-            }
-            type="number"
-            helper="Current rule baseline: first 8 hours = 480 minutes."
-          />
+          <p className="muted">
+            These controls affect new matching eligibility only. An overdue Caretaker keeps access to Account, Earnings and Pay.
+          </p>
 
-          <Field
-            label="Free daily threshold"
-            value={
-              form.freeDailyThresholdMinutes
-            }
-            onChange={(value) =>
-              onChange(
-                'freeDailyThresholdMinutes',
-                value,
-              )
-            }
-            type="number"
-            helper="Current contract rule baseline: through hour 9 = 540 minutes."
-          />
+          <div className="pricing-form-grid">
+            <Field
+              label="Restriction threshold (UGX)"
+              value={
+                form.settlementThresholdAmount
+              }
+              onChange={
+                value =>
+                  onChange(
+                    'settlementThresholdAmount',
+                    value,
+                  )
+              }
+              type="number"
+            />
 
-          <Field
-            label="Overtime hourly rate"
-            value={
-              form.contractOvertimeHourlyRate
-            }
-            onChange={(value) =>
-              onChange(
-                'contractOvertimeHourlyRate',
-                value,
-              )
-            }
-            type="number"
-            optional
-            helper="Leave empty until the overtime policy is approved."
-          />
+            <Field
+              label="Settlement deadline (days)"
+              value={
+                form.settlementDeadlineDays
+              }
+              onChange={
+                value =>
+                  onChange(
+                    'settlementDeadlineDays',
+                    value,
+                  )
+              }
+              type="number"
+            />
 
-          <Field
-            label="Caretake commission (%)"
-            value={
-              form.commissionPercent
-            }
-            onChange={(value) =>
-              onChange(
-                'commissionPercent',
-                value,
-              )
-            }
-            type="number"
-            optional
-            step="0.01"
-            helper="Leave empty until the commission percentage is approved."
-          />
-        </div>
+            <Field
+              label="Grace period (days)"
+              value={
+                form.settlementGracePeriodDays
+              }
+              onChange={
+                value =>
+                  onChange(
+                    'settlementGracePeriodDays',
+                    value,
+                  )
+              }
+              type="number"
+            />
+          </div>
 
-        <section className="panel">
+          <label className="field">
+            <span>
+              <input
+                type="checkbox"
+                checked={
+                  form.restrictMatchingWhenOverdue
+                }
+                onChange={
+                  event =>
+                    onChange(
+                      'restrictMatchingWhenOverdue',
+                      event.target.checked,
+                    )
+                }
+              />
+              {' '}
+              Restrict new matching when overdue balance reaches the threshold after grace
+            </span>
+          </label>
+        </section>
+
+        <section className="pricing-section">
           <div className="panel-heading">
             <div>
-              <h3>Transport pricing</h3>
+              <h3>
+                Contract pricing
+              </h3>
+
               <p className="muted">
-                Configure only approved Caretake transport rates.
-                Disabled modes are not priceable.
+                Control which contract durations and weekly schedules Caretake offers for new contracts.
               </p>
             </div>
           </div>
 
-          <div className="pricing-form-grid">
-            <TransportToggle
-              label="Boda"
-              checked={form.bodaEnabled}
-              onChange={(checked) =>
-                onChange('bodaEnabled', checked)
+          <div className="pricing-band-grid">
+            <ToggleCard
+              label="1 month"
+              description="Allow new one-month contracts."
+              checked={
+                form.contractOneMonthEnabled
+              }
+              onChange={
+                checked =>
+                  onChange(
+                    'contractOneMonthEnabled',
+                    checked,
+                  )
               }
             />
 
-            <TransportToggle
-              label="Own transport"
-              checked={form.ownTransportEnabled}
-              onChange={(checked) =>
-                onChange('ownTransportEnabled', checked)
+            <ToggleCard
+              label="2 months"
+              description="Allow new two-month contracts."
+              checked={
+                form.contractTwoMonthsEnabled
+              }
+              onChange={
+                checked =>
+                  onChange(
+                    'contractTwoMonthsEnabled',
+                    checked,
+                  )
               }
             />
 
-            <TransportToggle
-              label="Public taxi"
-              checked={form.publicTaxiEnabled}
-              onChange={(checked) =>
-                onChange('publicTaxiEnabled', checked)
+            <ToggleCard
+              label="3 months"
+              description="Allow new three-month contracts."
+              checked={
+                form.contractThreeMonthsEnabled
+              }
+              onChange={
+                checked =>
+                  onChange(
+                    'contractThreeMonthsEnabled',
+                    checked,
+                  )
+              }
+            />
+
+            <ToggleCard
+              label="3 days / week"
+              description="Allow contracts scheduled three days each week."
+              checked={
+                form.contractThreeDaysEnabled
+              }
+              onChange={
+                checked =>
+                  onChange(
+                    'contractThreeDaysEnabled',
+                    checked,
+                  )
+              }
+            />
+
+            <ToggleCard
+              label="5 days / week"
+              description="Allow contracts scheduled five days each week."
+              checked={
+                form.contractFiveDaysEnabled
+              }
+              onChange={
+                checked =>
+                  onChange(
+                    'contractFiveDaysEnabled',
+                    checked,
+                  )
               }
             />
           </div>
 
-          {form.bodaEnabled && (
-            <div className="pricing-form-grid">
-              <Field label="Boda minimum fare" value={form.bodaMinimumFare}
-                onChange={(v) => onChange('bodaMinimumFare', v)} type="number" />
-              <Field label="Boda base fare" value={form.bodaBaseFare}
-                onChange={(v) => onChange('bodaBaseFare', v)} type="number" />
-              <Field label="Boda per km" value={form.bodaPerKm}
-                onChange={(v) => onChange('bodaPerKm', v)} type="number" />
-              <Field label="Boda per minute" value={form.bodaPerMinute}
-                onChange={(v) => onChange('bodaPerMinute', v)} type="number" />
-            </div>
-          )}
-
-          {form.ownTransportEnabled && (
-            <div className="pricing-form-grid">
-              <Field label="Own transport minimum allowance"
-                value={form.ownTransportMinimumFare}
-                onChange={(v) => onChange('ownTransportMinimumFare', v)}
-                type="number" />
-              <Field label="Own transport per km"
-                value={form.ownTransportPerKm}
-                onChange={(v) => onChange('ownTransportPerKm', v)}
-                type="number" />
-            </div>
-          )}
-
-          {form.publicTaxiEnabled && (
-            <PublicTaxiFareBandsEditor
-              fareBands={form.publicTaxiFareBands}
-              onChange={(fareBands) =>
-                onChange('publicTaxiFareBands', fareBands)
+          <div className="pricing-form-grid">
+            <Field
+              label="3-day weekly rate"
+              value={
+                form.threeDayWeeklyRate
+              }
+              onChange={
+                value =>
+                  onChange(
+                    'threeDayWeeklyRate',
+                    value,
+                  )
+              }
+              type="number"
+              helper={
+                form.contractThreeDaysEnabled
+                  ? 'Used for new 3-day/week contracts.'
+                  : 'Stored for policy history; this offering is currently disabled.'
               }
             />
-          )}
+
+            <Field
+              label="5-day weekly rate"
+              value={
+                form.fiveDayWeeklyRate
+              }
+              onChange={
+                value =>
+                  onChange(
+                    'fiveDayWeeklyRate',
+                    value,
+                  )
+              }
+              type="number"
+              helper={
+                form.contractFiveDaysEnabled
+                  ? 'Used for new 5-day/week contracts.'
+                  : 'Stored for policy history; this offering is currently disabled.'
+              }
+            />
+
+            <Field
+              label="Contract minimum daily minutes"
+              value={
+                form.contractMinimumDailyMinutes
+              }
+              onChange={
+                value =>
+                  onChange(
+                    'contractMinimumDailyMinutes',
+                    value,
+                  )
+              }
+              type="number"
+            />
+
+            <Field
+              label="Normal paid daily minutes"
+              value={
+                form.normalPaidDailyMinutes
+              }
+              onChange={
+                value =>
+                  onChange(
+                    'normalPaidDailyMinutes',
+                    value,
+                  )
+              }
+              type="number"
+            />
+
+            <Field
+              label="Free daily threshold minutes"
+              value={
+                form.freeDailyThresholdMinutes
+              }
+              onChange={
+                value =>
+                  onChange(
+                    'freeDailyThresholdMinutes',
+                    value,
+                  )
+              }
+              type="number"
+            />
+
+            <Field
+              label="Overtime hourly rate"
+              value={
+                form.contractOvertimeHourlyRate
+              }
+              onChange={
+                value =>
+                  onChange(
+                    'contractOvertimeHourlyRate',
+                    value,
+                  )
+              }
+              type="number"
+              optional
+            />
+          </div>
+
+          <p className="muted pricing-policy-note">
+            At least one duration and one weekly schedule must remain enabled. Changes affect new contracts only; existing contract pricing snapshots remain unchanged.
+          </p>
+        </section>
+
+        <section className="pricing-section">
+          <div className="panel-heading">
+            <div>
+              <h3>
+                Matching & Transport Allowance
+              </h3>
+
+              <p className="muted">
+                One distance system controls Caretaker search eligibility and the transport allowance. Transport mode is not used for MVP1 matching.
+              </p>
+            </div>
+          </div>
+
+          <div className="pricing-band-grid">
+            <div className="pricing-band-card pricing-band-fixed">
+              <strong>
+                0–3 km
+              </strong>
+
+              <span>
+                Client pays: UGX 0
+              </span>
+
+              <span>
+                CT receives: UGX 2,000
+              </span>
+
+              <span>
+                Caretake subsidy: UGX 2,000
+              </span>
+
+              <small className="muted">
+                Fixed MVP1 rule · once per completed job · subsidy is not commissionable.
+              </small>
+            </div>
+
+            <DistanceBandInput
+              label=">3–6 km"
+              value={
+                form.band3to6
+              }
+              onChange={
+                value =>
+                  onChange(
+                    'band3to6',
+                    value,
+                  )
+              }
+            />
+
+            <DistanceBandInput
+              label=">6–10 km"
+              value={
+                form.band6to10
+              }
+              onChange={
+                value =>
+                  onChange(
+                    'band6to10',
+                    value,
+                  )
+              }
+            />
+
+            <DistanceBandInput
+              label=">10–15 km"
+              value={
+                form.band10to15
+              }
+              onChange={
+                value =>
+                  onChange(
+                    'band10to15',
+                    value,
+                  )
+              }
+            />
+          </div>
+
+          <div className="pricing-rule-strip">
+            <span>
+              <strong>
+                Maximum matching distance
+              </strong>
+              {' '}
+              15 km
+            </span>
+
+            <span>
+              <strong>
+                CT offer timeout
+              </strong>
+              {' '}
+              60 sec
+            </span>
+
+            <span>
+              <strong>
+                Search cycle
+              </strong>
+              {' '}
+              5 min
+            </span>
+          </div>
+
+          <p className="muted pricing-policy-note">
+            For bands above 3 km, the configured Client amount is also the Caretaker transport allowance. Caretake subsidy is UGX 0. If replacement matching would require a higher Client transport amount after confirmation, the Client must approve a new quote before the farther Caretaker is offered the job.
+          </p>
         </section>
 
         <label className="field">
@@ -1310,11 +2452,12 @@ function PricingForm({
             value={
               form.notes
             }
-            onChange={(event) =>
-              onChange(
-                'notes',
-                event.target.value,
-              )
+            onChange={
+              event =>
+                onChange(
+                  'notes',
+                  event.target.value,
+                )
             }
             placeholder="Why is this pricing version being created?"
           />
@@ -1358,12 +2501,112 @@ function PricingForm({
                 size={16}
               />
             )}
-
+            {' '}
             Create draft
           </button>
         </div>
       </form>
     </section>
+  );
+}
+
+function ToggleCard({
+  label,
+  description,
+  checked,
+  onChange,
+}: {
+  label:
+    string;
+
+  description:
+    string;
+
+  checked:
+    boolean;
+
+  onChange:
+    (
+      checked:
+        boolean,
+    ) => void;
+}) {
+  return (
+    <label className="pricing-band-card">
+      <span>
+        <input
+          type="checkbox"
+          checked={
+            checked
+          }
+          onChange={
+            event =>
+              onChange(
+                event.target.checked,
+              )
+          }
+        />
+        {' '}
+        <strong>
+          {label}
+        </strong>
+      </span>
+
+      <small className="muted">
+        {description}
+      </small>
+    </label>
+  );
+}
+
+function DistanceBandInput({
+  label,
+  value,
+  onChange,
+}: {
+  label:
+    string;
+
+  value:
+    string;
+
+  onChange:
+    (
+      value:
+        string,
+    ) => void;
+}) {
+  return (
+    <div className="pricing-band-card">
+      <strong>
+        {label}
+      </strong>
+
+      <label className="field">
+        <span>
+          Client / CT amount (UGX)
+        </span>
+
+        <input
+          type="number"
+          min="0"
+          step="1"
+          value={
+            value
+          }
+          onChange={
+            event =>
+              onChange(
+                event.target.value,
+              )
+          }
+        />
+      </label>
+
+      <small className="muted">
+        Caretake subsidy: UGX 0
+      </small>
+    </div>
   );
 }
 
@@ -1376,15 +2619,29 @@ function Field({
   type = 'text',
   step,
 }: {
-  label: string;
-  value: string;
-  onChange: (
-    value: string,
-  ) => void;
-  helper?: string;
-  optional?: boolean;
-  type?: 'text' | 'number';
-  step?: string;
+  label:
+    string;
+
+  value:
+    string;
+
+  onChange:
+    (
+      value:
+        string,
+    ) => void;
+
+  helper?:
+    string;
+
+  optional?:
+    boolean;
+
+  type?:
+    'text' | 'number';
+
+  step?:
+    string;
 }) {
   return (
     <label className="field">
@@ -1400,18 +2657,26 @@ function Field({
       </span>
 
       <input
-        type={type}
-        value={value}
-        step={step}
+        type={
+          type
+        }
+        value={
+          value
+        }
+        step={
+          step
+        }
         min={
-          type === 'number'
+          type ===
+          'number'
             ? '0'
             : undefined
         }
-        onChange={(event) =>
-          onChange(
-            event.target.value,
-          )
+        onChange={
+          event =>
+            onChange(
+              event.target.value,
+            )
         }
       />
 
@@ -1429,16 +2694,30 @@ function PolicyRow({
   activating,
   onActivate,
 }: {
-  policy: PricingPolicy;
-  activating: boolean;
-  onActivate: () => void;
+  policy:
+    PricingPolicy;
+
+  activating:
+    boolean;
+
+  onActivate:
+    () => void;
 }) {
+  const distanceRules =
+    asDistanceRules(
+      policy.transportPricingRules,
+    );
+
+  const contractRules =
+    asContractRules(
+      policy.contractPricingRules,
+    );
+
   return (
     <div className="queue-row">
       <div>
         <strong>
-          Version{' '}
-          {policy.version}
+          Version {policy.version}
         </strong>
 
         <div className="muted">
@@ -1448,9 +2727,7 @@ function PolicyRow({
         </div>
       </div>
 
-      <StatusBadge
-        value={policy.status}
-      />
+      <StatusBadge value={policy.status} />
 
       <div>
         <strong>
@@ -1466,6 +2743,19 @@ function PolicyRow({
             ? 'Not configured'
             : `${policy.commissionPercent}%`}
         </div>
+
+        <div className="muted">
+          Contracts:{' '}
+          {contractDurationSummary(
+            contractRules,
+          )}
+        </div>
+
+        <div className="muted">
+          {distanceRules
+            ? 'Distance allowance MVP1'
+            : 'Legacy transport format'}
+        </div>
       </div>
 
       {policy.status ===
@@ -1474,10 +2764,16 @@ function PolicyRow({
           type="button"
           className="primary-button"
           disabled={
-            activating
+            activating ||
+            !distanceRules
           }
           onClick={
             onActivate
+          }
+          title={
+            !distanceRules
+              ? 'Create a new distance-allowance draft instead of activating this legacy transport draft.'
+              : undefined
           }
         >
           {activating && (
@@ -1485,8 +2781,8 @@ function PolicyRow({
               size={16}
             />
           )}
-
-          Activate
+          {' '}
+          Review & Activate
         </button>
       )}
     </div>
@@ -1497,8 +2793,11 @@ function Metric({
   label,
   value,
 }: {
-  label: string;
-  value: string;
+  label:
+    string;
+
+  value:
+    string;
 }) {
   return (
     <div className="metric-card">
@@ -1513,188 +2812,50 @@ function Metric({
   );
 }
 
-function TransportToggle({
-  label,
-  checked,
-  onChange,
-}: {
-  label: string;
-  checked: boolean;
-  onChange: (checked: boolean) => void;
-}) {
-  return (
-    <label className="field">
-      <span>{label}</span>
-      <input
-        type="checkbox"
-        checked={checked}
-        onChange={(event) => onChange(event.target.checked)}
-      />
-      <small className="muted">
-        Enable only when approved pricing is configured.
-      </small>
-    </label>
-  );
-}
+function contractDurationSummary(
+  rules:
+    ContractPricingRules,
+) {
+  const enabled: string[] =
+    [];
 
-function PublicTaxiFareBandsEditor({
-  fareBands,
-  onChange,
-}: {
-  fareBands: PublicTaxiFareBand[];
-  onChange: (fareBands: PublicTaxiFareBand[]) => void;
-}) {
-  function updateBand(
-    index: number,
-    field: keyof PublicTaxiFareBand,
-    value: string,
+  if (
+    rules.durations.ONE_MONTH
   ) {
-    onChange(
-      fareBands.map((band, bandIndex) => {
-        if (bandIndex !== index) return band;
-
-        return {
-          ...band,
-          [field]:
-            value === ''
-              ? -1
-              : Number(value),
-        };
-      }),
+    enabled.push(
+      '1 month',
     );
   }
 
-  return (
-    <div className="stack">
-      <div className="panel-heading">
-        <div>
-          <h3>Public taxi fare bands</h3>
-          <p className="muted">
-            Price each boarded public-taxi leg by its road distance.
-            Bands are inclusive upper bounds and must be ordered from
-            shortest to longest. Journeys beyond the largest band are
-            not extrapolated.
-          </p>
-        </div>
+  if (
+    rules.durations.TWO_MONTHS
+  ) {
+    enabled.push(
+      '2 months',
+    );
+  }
 
-        <button
-          type="button"
-          className="secondary-button"
-          onClick={() =>
-            onChange([
-              ...fareBands,
-              {
-                maxDistanceKm: -1,
-                fare: -1,
-              },
-            ])
-          }
-        >
-          <Plus size={16} />
-          Add fare band
-        </button>
-      </div>
+  if (
+    rules.durations.THREE_MONTHS
+  ) {
+    enabled.push(
+      '3 months',
+    );
+  }
 
-      {fareBands.map((band, index) => (
-        <div className="pricing-form-grid" key={index}>
-          <Field
-            label="Up to distance (km)"
-            value={
-              band.maxDistanceKm < 0
-                ? ''
-                : String(band.maxDistanceKm)
-            }
-            onChange={(value) =>
-              updateBand(index, 'maxDistanceKm', value)
-            }
-            type="number"
-            step="0.1"
-            helper="Inclusive upper bound for one boarded taxi leg."
-          />
-
-          <Field
-            label="Fare (UGX)"
-            value={
-              band.fare < 0
-                ? ''
-                : String(band.fare)
-            }
-            onChange={(value) =>
-              updateBand(index, 'fare', value)
-            }
-            type="number"
-          />
-
-          <div className="field">
-            <span>Action</span>
-            <button
-              type="button"
-              className="secondary-button"
-              onClick={() =>
-                onChange(
-                  fareBands.filter(
-                    (_, bandIndex) =>
-                      bandIndex !== index,
-                  ),
-                )
-              }
-            >
-              Remove
-            </button>
-          </div>
-        </div>
-      ))}
-
-      {fareBands.length === 0 && (
-        <p className="muted">
-          No public taxi fare bands configured.
-        </p>
-      )}
-    </div>
+  return enabled.join(
+    ', ',
   );
 }
 
-function moneyToInput(
-  value: number | null | undefined,
-) {
-  return value === null || value === undefined
-    ? ''
-    : String(value);
-}
-
-function nullableMoneyInput(value: string) {
-  return value.trim() === ''
-    ? null
-    : Number(value);
-}
-
-function nonNegativeInteger(value: string) {
-  if (value.trim() === '') return false;
-  const number = Number(value);
-  return Number.isInteger(number) && number >= 0;
-}
-
-function transportSummary(
-  rules: TransportPricingRules | null,
-) {
-  if (!rules) return 'Not configured';
-
-  const enabled = [
-    rules.BODA.enabled ? 'Boda' : null,
-    rules.OWN_TRANSPORT.enabled ? 'Own' : null,
-    rules.PUBLIC_TAXI.enabled ? 'Taxi' : null,
-  ].filter(Boolean);
-
-  return enabled.length > 0
-    ? enabled.join(', ')
-    : 'Disabled';
-}
-
 function formatDate(
-  value: string,
+  value:
+    string,
 ) {
   const date =
-    new Date(value);
+    new Date(
+      value,
+    );
 
   if (
     Number.isNaN(
@@ -1707,8 +2868,13 @@ function formatDate(
   return new Intl.DateTimeFormat(
     'en-UG',
     {
-      dateStyle: 'medium',
-      timeStyle: 'short',
+      dateStyle:
+        'medium',
+
+      timeStyle:
+        'short',
     },
-  ).format(date);
+  ).format(
+    date,
+  );
 }

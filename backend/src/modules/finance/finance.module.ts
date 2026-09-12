@@ -8,8 +8,12 @@ import {
 import {
   FinanceService,
 } from './finance.service';
+import {
+  CommunicationsModule,
+} from '../communications/communications.module';
 
 @Module({
+  imports: [CommunicationsModule],
   controllers: [
     FinanceController,
   ],

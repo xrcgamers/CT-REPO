@@ -342,12 +342,27 @@ export class CaretakerDocumentService {
         },
       });
 
-    if (!existing) {
-      throw new NotFoundException(
-        'Caretaker service approval not found',
-      );
+    /*
+     * A service that has never been approved cannot be
+     * "deactivated". Treat that as an explicit operator error
+     * instead of creating a meaningless inactive approval row.
+     */
+    if (
+      !existing &&
+      !dto.active
+    ) {
+      throw new NotFoundException({
+        code:
+          'CARETAKER_SERVICE_APPROVAL_NOT_FOUND',
+        message:
+          'Caretaker service approval not found',
+      });
     }
 
+    /*
+     * Activating an existing service or approving a service for
+     * the first time must satisfy the same document rules.
+     */
     if (
       dto.active
     ) {
@@ -361,42 +376,95 @@ export class CaretakerDocumentService {
         missing.length >
         0
       ) {
-        throw new BadRequestException(
-          `Service cannot be activated. Missing or invalid documents: ${missing.join(', ')}`,
-        );
+        throw new BadRequestException({
+          code:
+            'CARETAKER_SERVICE_DOCUMENTS_REQUIRED',
+          message:
+            `Service cannot be activated. Missing or invalid documents: ${missing.join(', ')}`,
+          missingDocuments:
+            missing,
+        });
       }
     }
 
+    const now =
+      new Date();
+
     const updated =
-      await this.prisma.caretakerService.update({
+      await this.prisma.caretakerService.upsert({
         where: {
-          id:
-            existing.id,
+          caretakerId_serviceType: {
+            caretakerId,
+            serviceType,
+          },
         },
-        data: {
+        create: {
+          caretakerId,
+          serviceType,
           active:
             dto.active,
+          approvedById:
+            staffUserId,
+          approvedAt:
+            now,
           notes:
             dto.notes?.trim() ??
-            existing.notes,
+            null,
+        },
+        update: {
+          active:
+            dto.active,
+          /*
+           * Re-activation is an approval decision. Record the
+           * current approving Staff user/time so the row remains
+           * operationally explainable.
+           */
+          ...(dto.active
+            ? {
+                approvedById:
+                  staffUserId,
+                approvedAt:
+                  now,
+              }
+            : {}),
+          notes:
+            dto.notes?.trim() ??
+            existing?.notes ??
+            null,
         },
       });
 
     await this.audit(
       staffUserId,
-      dto.active
-        ? 'CT_SERVICE_ACTIVATED'
-        : 'CT_SERVICE_SUSPENDED',
+      !existing
+        ? 'CT_SERVICE_APPROVED'
+        : dto.active
+          ? 'CT_SERVICE_ACTIVATED'
+          : 'CT_SERVICE_SUSPENDED',
       'CaretakerService',
       updated.id,
       metadata,
+      existing
+        ? {
+            serviceType:
+              existing.serviceType,
+            active:
+              existing.active,
+            approvedById:
+              existing.approvedById,
+            approvedAt:
+              existing.approvedAt.toISOString(),
+          }
+        : undefined,
       {
-        active:
-          existing.active,
-      },
-      {
+        serviceType:
+          updated.serviceType,
         active:
           updated.active,
+        approvedById:
+          updated.approvedById,
+        approvedAt:
+          updated.approvedAt.toISOString(),
       },
       dto.notes,
     );

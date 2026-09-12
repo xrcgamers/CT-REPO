@@ -1,11 +1,14 @@
+import { typography as careTypography } from '@/design/typography';
 import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useState } from 'react';
 
-import { theme } from '@/lib/theme';
+import { mobileTheme as theme } from '@/features/mobile/ui/theme';
 
 type Props = {
   value?: string;
   onChange(value: string): void;
+  minimumDate?: Date;
+  maximumDate?: Date;
 };
 
 function toLocalInputValue(date: Date) {
@@ -27,7 +30,12 @@ function initialDate(value?: string) {
   return date;
 }
 
-export function BookingDateTimePicker({ value, onChange }: Props) {
+export function BookingDateTimePicker({
+  value,
+  onChange,
+  minimumDate,
+  maximumDate,
+}: Props) {
   const [selected, setSelected] = useState(() => initialDate(value));
 
   if (Platform.OS === 'web') {
@@ -38,7 +46,8 @@ export function BookingDateTimePicker({ value, onChange }: Props) {
         {React.createElement('input', {
           type: 'datetime-local',
           value: toLocalInputValue(selected),
-          min: toLocalInputValue(new Date()),
+          min: toLocalInputValue(minimumDate ?? new Date()),
+          max: maximumDate ? toLocalInputValue(maximumDate) : undefined,
           onChange: (event: any) => {
             const next = new Date(event.target.value);
             if (Number.isNaN(next.getTime())) return;
@@ -50,12 +59,12 @@ export function BookingDateTimePicker({ value, onChange }: Props) {
             minHeight: 54,
             borderRadius: 14,
             border: `1px solid ${theme.colors.border}`,
-            background: theme.colors.onyx,
-            color: theme.colors.white,
+            background: theme.colors.surface,
+            color: theme.colors.text,
             padding: '0 14px',
-            fontSize: 15,
+            ...careTypography.body,
             outline: 'none',
-            colorScheme: 'dark',
+            colorScheme: 'light',
           },
         })}
       </View>
@@ -88,7 +97,8 @@ export function BookingDateTimePicker({ value, onChange }: Props) {
         <DateTimePicker
           value={selected}
           mode="date"
-          minimumDate={new Date()}
+          minimumDate={minimumDate ?? new Date()}
+          maximumDate={maximumDate}
           onChange={updateDatePart}
         />
       </View>
@@ -123,28 +133,26 @@ const styles = StyleSheet.create({
   pickerBlock: {
     borderRadius: 16,
     padding: 14,
-    backgroundColor: theme.colors.onyx,
+    backgroundColor: theme.colors.surface,
     borderWidth: 1,
     borderColor: theme.colors.border,
   },
   label: {
+    ...careTypography.label,
     marginBottom: 9,
     color: theme.colors.textSecondary,
-    fontSize: 12,
-    fontWeight: '800',
   },
   confirm: {
     minHeight: 50,
     borderRadius: 14,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: 'rgba(35,169,189,0.12)',
+    backgroundColor: theme.colors.primarySoft,
     borderWidth: 1,
     borderColor: theme.colors.primaryDark,
   },
   confirmText: {
-    color: theme.colors.primaryLight,
-    fontSize: 14,
-    fontWeight: '800',
+    ...careTypography.body,
+    color: theme.colors.primary,
   },
 });

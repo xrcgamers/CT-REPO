@@ -1,3 +1,4 @@
+export type { ServiceLocation } from '@/types/booking';
 import { authenticatedRequest } from '@/lib/authenticated-request';
 
 import type {
@@ -119,16 +120,32 @@ export async function createServiceLocation(
   );
 }
 
+export async function updateServiceLocation(
+  accessToken: string,
+  locationId: string,
+  payload: Partial<CreateServiceLocationPayload>,
+) {
+  return request<{
+    success: true;
+    message: string;
+    data: ServiceLocation;
+  }>(
+    `/mobile/client/service-locations/${encodeURIComponent(
+      locationId,
+    )}`,
+    accessToken,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
 export type ClientBookingStatus =
-  | 'DRAFT'
-  | 'SUBMITTED'
-  | 'MATCHING'
-  | 'AWAITING_CLIENT_CONFIRMATION'
-  | 'CONFIRMED'
-  | 'IN_PROGRESS'
-  | 'COMPLETED'
-  | 'CANCELLED'
-  | 'EXPIRED';
+  | 'DRAFT' | 'QUOTED' | 'SUBMITTED' | 'CONFIRMED' | 'SCHEDULED' | 'MATCHING'
+  | 'CT_OFFERED' | 'CT_MATCHED' | 'AWAITING_CLIENT_CODE' | 'CT_EN_ROUTE' | 'CT_ARRIVED'
+  | 'IN_PROGRESS' | 'COMPLETION_PENDING' | 'COMPLETION_REQUESTED' | 'COMPLETION_CONFIRMED'
+  | 'PAYMENT_PENDING' | 'COMPLETED' | 'CANCELLED' | 'EXPIRED' | 'INCIDENT_REVIEW' | 'DISPUTED';
 
 export interface BookingPricingSnapshot {
   id: string;
@@ -161,12 +178,13 @@ export interface CreatedBooking {
   preferredCaretakerId?: string | null;
 
   requestedStartAt: string;
-  requestedDurationMinutes: number;
+  requestedDurationHours: number;
 
   serviceLocationId: string;
 
   careRecipientId?: string | null;
-  specialInstructions?: string | null;
+  notes?: string | null;
+  activityNames?: string[];
 
   pricingSnapshotId?: string | null;
   pricingSnapshot?: BookingPricingSnapshot | null;
@@ -198,6 +216,21 @@ export async function createBooking(
     accessToken,
     {
       method: 'POST',
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export async function requoteBooking(
+  accessToken: string,
+  bookingId: string,
+  payload: CreateBookingPayload,
+) {
+  return request<CreateBookingResponse>(
+    `/mobile/bookings/${encodeURIComponent(bookingId)}/quote`,
+    accessToken,
+    {
+      method: 'PATCH',
       body: JSON.stringify(payload),
     },
   );
@@ -271,6 +304,18 @@ export async function getBooking(
       publicCode: string;
 
       status: ClientBookingStatus;
+      serviceType?: string;
+      bookingMode?: string;
+      requestedStartAt?: string;
+      requestedDurationMinutes?: number;
+
+      serviceLocation?: {
+        id: string;
+        label?: string | null;
+        addressText?: string | null;
+        latitude?: number;
+        longitude?: number;
+      } | null;
 
       pricingSnapshot?: BookingPricingSnapshot | null;
       quoteExpiresAt?: string | null;
@@ -283,6 +328,17 @@ export async function getBooking(
         status: string;
         scheduledStartAt: string;
         scheduledEndAt: string;
+        callUri?: string | null;
+        caretaker?: {
+          id: string;
+          publicCode: string;
+          firstName?: string;
+          lastInitial?: string | null;
+          profilePhoto?: string | null;
+          rating?: number;
+          qualification?: string | null;
+          callUri?: string | null;
+        };
       }>;
 
       session?: {
@@ -322,7 +378,7 @@ export interface ClientBooking {
   status: ClientBookingStatus;
 
   requestedStartAt: string;
-  requestedDurationMinutes: number;
+  requestedDurationHours: number;
 
   createdAt: string;
   confirmedAt?: string | null;
@@ -361,6 +417,7 @@ export interface ClientBooking {
       | 'CT_ARRIVED'
       | 'IN_PROGRESS'
       | 'COMPLETION_REQUESTED'
+      | 'COMPLETION_CONFIRMED'
       | 'COMPLETED'
       | 'COMPLETED_AUTO'
       | 'CANCELLED';
@@ -395,5 +452,190 @@ export async function retryBookingMatching(
     {
       method: 'POST',
     },
+  );
+}
+
+
+export interface ClientMatchingStatusResponse {
+  success: true;
+  data: {
+    bookingId: string;
+    status: ClientBookingStatus;
+    stalled: boolean;
+    remainingSeconds: number;
+    startedAt?: string | null;
+    endsAt?: string | null;
+    distanceBand?: string | null;
+    quoteReason?: string | null;
+    requiresRequote?: boolean;
+    protectedClientTransportAmount?: number | null;
+    actions?: Array<
+      | 'RETRY_SEARCH'
+      | 'SCHEDULE_INSTEAD'
+      | 'CANCEL_BOOKING'
+    >;
+  };
+}
+
+export async function getMatchingStatus(
+  accessToken: string,
+  bookingId: string,
+) {
+  return request<ClientMatchingStatusResponse>(
+    `/mobile/bookings/${encodeURIComponent(
+      bookingId,
+    )}/matching-status`,
+    accessToken,
+  );
+}
+
+
+export async function issueSessionStartPin(
+  accessToken: string,
+  sessionId: string,
+) {
+  return request<{
+    success: true;
+    message: string;
+    data: {
+      sessionId: string;
+      pin: string;
+      expiresAt: string;
+    };
+  }>(
+    `/mobile/sessions/${encodeURIComponent(
+      sessionId,
+    )}/start-pin`,
+    accessToken,
+    {
+      method: 'POST',
+    },
+  );
+}
+
+
+export interface UpdateUnconfirmedBookingPayload {
+  bookingMode?: 'NOW' | 'SOON' | 'SCHEDULED';
+  requestedStartAt?: string;
+  requestedDurationHours?: number;
+  careRecipientId?: string;
+  serviceLocationId?: string;
+  activityNames?: string[];
+  notes?: string;
+}
+
+export async function updateUnconfirmedBooking(
+  accessToken: string,
+  bookingId: string,
+  payload: UpdateUnconfirmedBookingPayload,
+) {
+  return request<CreateBookingResponse>(
+    `/mobile/bookings/${encodeURIComponent(bookingId)}`,
+    accessToken,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export async function cancelBooking(
+  accessToken: string,
+  bookingId: string,
+  reason?: string,
+) {
+  return request<{
+    success: true;
+    message: string;
+    data: {
+      bookingId: string;
+      status: 'CANCELLED';
+    };
+  }>(
+    `/mobile/bookings/${encodeURIComponent(bookingId)}/cancel`,
+    accessToken,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        reason: reason?.trim() || undefined,
+      }),
+    },
+  );
+}
+
+export async function scheduleBookingInstead(
+  accessToken: string,
+  bookingId: string,
+  requestedStartAt: string,
+) {
+  return request<{
+    success: true;
+    message: string;
+    data: {
+      previousBookingId: string;
+      bookingId: string;
+      matching?: unknown;
+    };
+  }>(
+    `/mobile/bookings/${encodeURIComponent(bookingId)}/schedule-instead`,
+    accessToken,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        requestedStartAt,
+      }),
+    },
+  );
+}
+
+
+export async function getCaretakerCallAction(
+  accessToken: string,
+  bookingId: string,
+) {
+  return request<{
+    success: true;
+    data: {
+      dialUri: string;
+    };
+  }>(
+    `/mobile/bookings/${encodeURIComponent(bookingId)}/caretaker-call`,
+    accessToken,
+  );
+}
+
+
+export async function updateScheduledBooking(
+  accessToken: string,
+  bookingId: string,
+  requestedStartAt: string,
+) {
+  return authenticatedRequest<any>(
+    `/mobile/bookings/${bookingId}/schedule`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ requestedStartAt }),
+    },
+  );
+}
+
+export interface ActivePricingPolicy {
+  version: number;
+  currency: string;
+  standardHourlyRate: number;
+  minimumBookingMinutes: number;
+  effectiveFrom: string;
+  effectiveUntil?: string | null;
+}
+
+export async function getActivePricingPolicy(
+  accessToken: string,
+) {
+  return request<{
+    success: true;
+    data: ActivePricingPolicy;
+  }>(
+    '/mobile/pricing/active',
+    accessToken,
   );
 }

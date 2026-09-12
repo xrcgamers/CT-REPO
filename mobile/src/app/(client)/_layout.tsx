@@ -1,175 +1,225 @@
-import { Redirect, Tabs } from 'expo-router';
-import { StyleSheet, Text, View } from 'react-native';
+import {
+  Redirect,
+  Tabs,
+} from 'expo-router';
+import {
+  StyleSheet,
+  View,
+} from 'react-native';
 
 import { useAuth } from '@/context/auth-context';
-import { BookingDraftProvider } from '@/context/booking-draft-context';
-import { theme } from '@/lib/theme';
-
-function TabIcon({
-  label,
-  focused,
-  active = false,
-}: {
-  label: string;
-  focused: boolean;
-  active?: boolean;
-}) {
-  if (active) {
-    return (
-      <View style={[styles.activeCircle, focused && styles.activeCircleFocused]}>
-        <Text style={styles.activePlus}>+</Text>
-      </View>
-    );
-  }
-
-  return (
-    <Text style={[styles.icon, focused && styles.iconFocused]}>
-      {label}
-    </Text>
-  );
-}
+import { mobileTheme as theme } from '@/design';
+import { ClientGlassTabBar } from '@/features/client/components/ClientGlassTabBar';
+import { ClientBookingDraftProvider } from '@/features/client/drafts/ClientBookingDrafts';
 
 export default function ClientLayout() {
-  const { ready, session } = useAuth();
+  const { ready, session } =
+    useAuth();
 
   if (!ready) return null;
 
   if (!session) {
-    return <Redirect href="/(auth)/login" />;
+    return (
+      <Redirect href="/(auth)/login" />
+    );
   }
 
-  if (session.user.role !== 'CLIENT') {
-    return <Redirect href="/(caretaker)" />;
+  if (
+    session.user.role !== 'CLIENT'
+  ) {
+    return (
+      <Redirect href="/welcome" />
+    );
   }
 
   return (
-    <BookingDraftProvider>
-      <Tabs
-        initialRouteName="caretake"
-        screenOptions={{
-          headerShown: false,
-          tabBarActiveTintColor: theme.colors.primaryLight,
-          tabBarInactiveTintColor: theme.colors.muted,
-          tabBarStyle: styles.tabBar,
-          tabBarLabelStyle: styles.tabLabel,
-          sceneStyle: {
-            backgroundColor: theme.colors.midnight,
-          },
-        }}
-      >
-        <Tabs.Screen
-          name="recent"
-          options={{
-            title: 'Recent',
-            tabBarIcon: ({ focused }) => (
-              <TabIcon label="◷" focused={focused} />
-            ),
+    <ClientBookingDraftProvider>
+      <View style={styles.root}>
+        <Tabs
+          initialRouteName="home"
+          tabBar={props => (
+            <ClientGlassTabBar
+              {...props}
+            />
+          )}
+          screenOptions={{
+            headerShown: false,
+            sceneStyle: {
+              backgroundColor:
+                theme.colors.background,
+            },
           }}
-        />
+        >
+          <Tabs.Screen
+            name="home"
+            options={{
+              title: 'Home',
+            }}
+          />
 
-        <Tabs.Screen
-          name="caretake"
-          options={{
-            title: 'CareTake',
-            tabBarIcon: ({ focused }) => (
-              <TabIcon label="♡" focused={focused} />
-            ),
-          }}
-        />
+          <Tabs.Screen
+            name="activity"
+            options={{
+              title: 'Activity',
+            }}
+          />
 
-        <Tabs.Screen
-          name="active"
-          options={{
-            title: 'Active',
-            tabBarIcon: ({ focused }) => (
-              <TabIcon label="+" focused={focused} active />
-            ),
-          }}
-        />
+          <Tabs.Screen
+            name="care"
+            options={{
+              title: 'Care',
+            }}
+          />
 
-        <Tabs.Screen
-          name="contracts"
-          options={{
-            title: 'Contracts',
-            tabBarIcon: ({ focused }) => (
-              <TabIcon label="≡" focused={focused} />
-            ),
-          }}
-        />
+          <Tabs.Screen
+            name="account"
+            options={{
+              title: 'Account',
+            }}
+          />
+          <Tabs.Screen
+            name="profile"
+            options={{
+              href: null,
+            }}
+          />
 
-        <Tabs.Screen
-          name="account"
-          options={{
-            title: 'Account',
-            tabBarIcon: ({ focused }) => (
-              <TabIcon label="○" focused={focused} />
-            ),
-          }}
-        />
+          <Tabs.Screen
+            name="recipients"
+            options={{
+              href: null,
+            }}
+          />
 
-        <Tabs.Screen name="index" options={{ href: null }} />
-        <Tabs.Screen name="service" options={{ href: null }} />
-        <Tabs.Screen name="booking-workspace" options={{ href: null }} />
-        <Tabs.Screen name="booking-when" options={{ href: null }} />
-        <Tabs.Screen name="booking-recipient" options={{ href: null }} />
-        <Tabs.Screen name="booking-recipient-form" options={{ href: null }} />
-        <Tabs.Screen name="booking-location" options={{ href: null }} />
-        <Tabs.Screen name="add-location" options={{ href: null }} />
-        <Tabs.Screen name="booking-caretaker" options={{ href: null }} />
-        <Tabs.Screen name="booking-details" options={{ href: null }} />
-        <Tabs.Screen name="booking-review" options={{ href: null }} />
-        <Tabs.Screen name="booking-success" options={{ href: null }} />
-        <Tabs.Screen name="schedule" options={{ href: null }} />
-        <Tabs.Screen name="session-details" options={{ href: null }} />
-      </Tabs>
-    </BookingDraftProvider>
+          <Tabs.Screen
+            name="locations"
+            options={{
+              href: null,
+            }}
+          />
+
+          <Tabs.Screen
+            name="safety"
+            options={{
+              href: null,
+            }}
+          />
+
+          <Tabs.Screen
+            name="accessibility"
+            options={{
+              href: null,
+            }}
+          />
+
+          <Tabs.Screen
+            name="about"
+            options={{
+              href: null,
+            }}
+          />
+          <Tabs.Screen
+            name="booking/[bookingId]"
+            options={{
+              href: null,
+            }}
+          />
+
+          <Tabs.Screen
+            name="booking/baby-care"
+            options={{
+              href: null,
+            }}
+          />
+
+          <Tabs.Screen
+            name="booking/elderly-care"
+            options={{
+              href: null,
+            }}
+          />
+
+          <Tabs.Screen
+            name="booking/special-needs"
+            options={{
+              href: null,
+            }}
+          />
+
+          <Tabs.Screen
+            name="booking/home-care"
+            options={{
+              href: null,
+            }}
+          />
+
+          <Tabs.Screen
+            name="booking/schedule"
+            options={{
+              href: null,
+            }}
+          />
+
+          <Tabs.Screen
+            name="order"
+            options={{
+              href: null,
+            }}
+          />
+
+          <Tabs.Screen
+            name="contracts/index"
+            options={{
+              href: null,
+            }}
+          />
+
+          <Tabs.Screen
+            name="contracts/new"
+            options={{
+              href: null,
+            }}
+          />
+
+          <Tabs.Screen
+            name="contracts/[contractId]"
+            options={{
+              href: null,
+            }}
+          />
+
+          <Tabs.Screen
+            name="booking/manage-activities"
+            options={{
+              href: null,
+            }}
+          />
+
+          <Tabs.Screen
+            name="booking/schedule-instead"
+            options={{
+              href: null,
+            }}
+          />
+
+          <Tabs.Screen
+            name="booking/report-problem"
+            options={{
+              href: null,
+            }}
+          />
+        </Tabs>
+
+      </View>
+    </ClientBookingDraftProvider>
   );
 }
 
-const styles = StyleSheet.create({
-  tabBar: {
-    height: 76,
-    paddingTop: 8,
-    paddingBottom: 10,
-    backgroundColor: theme.colors.onyx,
-    borderTopColor: theme.colors.border,
-  },
-
-  tabLabel: {
-    fontSize: 11,
-    fontWeight: '700',
-  },
-
-  icon: {
-    color: theme.colors.muted,
-    fontSize: 22,
-    lineHeight: 24,
-  },
-
-  iconFocused: {
-    color: theme.colors.primaryLight,
-  },
-
-  activeCircle: {
-    width: 46,
-    height: 46,
-    borderRadius: 23,
-    marginTop: -16,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: theme.colors.primary,
-    borderWidth: 4,
-    borderColor: theme.colors.onyx,
-  },
-
-  activeCircleFocused: {
-    backgroundColor: theme.colors.primaryLight,
-  },
-
-  activePlus: {
-    color: theme.colors.midnight,
-    fontSize: 28,
-    fontWeight: '500',
-    marginTop: -2,
-  },
-});
+const styles =
+  StyleSheet.create({
+    root: {
+      flex: 1,
+      backgroundColor:
+        theme.colors.background,
+    },
+  });

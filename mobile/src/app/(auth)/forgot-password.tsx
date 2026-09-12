@@ -1,8 +1,9 @@
+import { typography as careTypography } from '@/design/typography';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { router } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { theme } from '@/lib/theme';
+import { mobileTheme as theme } from '@/features/mobile/ui/theme';
 
 export default function ForgotPasswordScreen() {
   return (
@@ -22,10 +23,10 @@ export default function ForgotPasswordScreen() {
 }
 
 const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: theme.colors.midnight },
+  safe: { flex: 1, backgroundColor: theme.colors.background },
   screen: { flex: 1, justifyContent: 'center', padding: 24 },
-  title: { color: theme.colors.white, fontSize: 30, fontWeight: '800' },
-  body: { marginTop: 12, color: theme.colors.muted, fontSize: 15, lineHeight: 23 },
+  title: {...careTypography.headline, color: theme.colors.text},
+  body: {...careTypography.body, marginTop: 12, color: theme.colors.textSecondary},
   back: { marginTop: 28, minHeight: 48, justifyContent: 'center' },
-  backText: { color: theme.colors.primaryLight, fontSize: 15, fontWeight: '700' },
+  backText: {...careTypography.body, color: theme.colors.primaryLight},
 });

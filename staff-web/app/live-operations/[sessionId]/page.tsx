@@ -5,6 +5,7 @@ import { useParams } from 'next/navigation';
 import {
   SessionActions,
 } from '@/components/operations/session-actions';
+import { ProblemResolution } from '@/components/operations/problem-resolution';
 import {
   DataState,
 } from '@/components/data-state';
@@ -31,6 +32,14 @@ type SessionDetail = {
   finishRequestedAt?: string;
   completedAt?: string;
   actualWorkedSeconds?: number;
+  complaints?: Array<{
+    id: string;
+    status: string;
+    subject: string;
+    description: string;
+    resolution?: string | null;
+    createdAt: string;
+  }>;
 };
 
 export default function SessionDetailPage() {
@@ -89,6 +98,17 @@ export default function SessionDetailPage() {
                   </strong>
                 </div>
               </div>
+            </section>
+
+            <section className="panel">
+              <h2>Reported problems</h2>
+              <p className="muted">
+                Resolving the blocking complaint allows the normal completion flow to continue. It does not mark the session completed or paid.
+              </p>
+              <ProblemResolution
+                complaints={session.complaints ?? []}
+                onChanged={hook.reload}
+              />
             </section>
 
             <section className="panel">

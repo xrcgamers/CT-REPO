@@ -33,36 +33,14 @@ export interface PhysicalPayment {
   notes?: string | null;
 }
 
-export async function declarePhysicalPayment(
+export async function confirmSessionPhysicalPaymentReceived(
   sessionId: string,
-  declaredAmount: number,
+  receivedAmount: number,
   notes?: string,
 ) {
-  return authenticatedRequest<{
-    success: true;
-    message: string;
-
-    data: {
-      payment: PhysicalPayment;
-      amountDifference: number;
-    };
-  }>(
-    `/mobile/finance/sessions/${encodeURIComponent(
-      sessionId,
-    )}/physical-payment`,
-    {
-      method: 'POST',
-
-      body: JSON.stringify({
-        declaredAmount,
-        ...(notes?.trim()
-          ? {
-              notes:
-                notes.trim(),
-            }
-          : {}),
-      }),
-    },
+  return authenticatedRequest<{success:true;message:string;data:unknown}>(
+    `/mobile/finance/sessions/${encodeURIComponent(sessionId)}/physical-payment/confirm-received`,
+    {method:'POST',body:JSON.stringify({declaredAmount:receivedAmount,...(notes?.trim()?{notes:notes.trim()}: {})})},
   );
 }
 
@@ -104,3 +82,80 @@ export async function confirmPhysicalPayment(
     },
   );
 }
+
+export async function getSettlementStatus() {
+  return authenticatedRequest<{
+    success: true;
+    data: {
+      currency: string;
+      outstandingAmount: number;
+      overdueAmount: number;
+      thresholdAmount: number;
+      settlementDeadlineDays: number;
+      gracePeriodDays: number;
+      matchingRestricted: boolean;
+    };
+  }>('/mobile/finance/settlement-status');
+}
+
+export async function initiateCommissionPayment(paymentEmail?: string) {
+  return authenticatedRequest<{
+    success: true;
+    message: string;
+    data: { checkoutUrl?: string | null };
+  }>('/mobile/finance/commission-payments', {
+    method: 'POST',
+    body: JSON.stringify({
+      ...(paymentEmail?.trim() ? { paymentEmail: paymentEmail.trim() } : {}),
+    }),
+  });
+}
+
+
+export interface CaretakerEarningsJob {
+  paymentId: string;
+  bookingId?: string | null;
+  bookingPublicCode?: string | null;
+  serviceType?: string | null;
+  scheduledStartAt?: string | null;
+  completedAt?: string | null;
+  actualWorkedSeconds?: number | null;
+  currency: string;
+  paymentStatus: PhysicalPayment['status'];
+  clientPaymentReceived: number;
+  careEarnings: number;
+  clientTransportReceived: number;
+  transportSubsidy: number;
+  transportAllowance: number;
+  grossEarnings: number;
+  caretakeFee: number;
+  caretakeFeePaid: number;
+  caretakeFeeOutstanding: number;
+  netEarnings: number;
+  feeStatus: 'SETTLED' | 'DUE' | 'OVERDUE';
+  declaredAt: string;
+  confirmedAt?: string | null;
+}
+
+export interface CaretakerEarningsData {
+  currency: string;
+  completedJobCount: number;
+  totals: {
+    grossEarnings: number;
+    careEarnings: number;
+    transportAllowance: number;
+    caretakeFees: number;
+    caretakeFeesPaid: number;
+    caretakeFeesOutstanding: number;
+    netEarnings: number;
+  };
+  jobs: CaretakerEarningsJob[];
+}
+
+export async function getCaretakerEarnings() {
+  return authenticatedRequest<{
+    success: true;
+    data: CaretakerEarningsData;
+  }>('/mobile/finance/earnings');
+}
+
