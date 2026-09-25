@@ -1,3 +1,4 @@
+import { useCaretakeTheme } from '@/hooks/use-caretake-theme';
 import { typography as careTypography } from '@/design/typography';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useLocalSearchParams, useFocusEffect, router } from 'expo-router';
@@ -14,9 +15,9 @@ import {
   View,
 } from 'react-native';
 
+import { submitSessionFeedback, listMyFeedback } from '@/lib/safety-api';
 import { useAuth } from '@/context/auth-context';
 import { ScreenHeader } from '@/features/client/components/ScreenHeader';
-import { mobileTheme as theme } from '@/design';
 import { cancelBooking, confirmBooking, getBooking, getCaretakerCallAction, getMatchingStatus, retryBookingMatching } from '@/lib/booking-api';
 import {
   confirmSessionCompletion,
@@ -24,10 +25,6 @@ import {
   issueSessionStartPin,
   type MobileSession,
 } from '@/lib/session-api';
-import {
-  listPhysicalPayments,
-  type PhysicalPayment,
-} from '@/lib/finance-api';
 import { getUserErrorMessage } from '@/lib/user-error';
 import { bookingStatusLabel } from '@/features/client/booking/lifecycle';
 import { ActiveCareWorkspace } from '@/features/active-care/ActiveCareWorkspace';
@@ -39,13 +36,14 @@ const TERMINAL_BOOKING_STATUSES = new Set([
 ]);
 
 export default function BookingDetailScreen() {
+  const theme = useCaretakeTheme();
+  const styles = createStyles(theme);
   const { bookingId } = useLocalSearchParams<{ bookingId: string }>();
   const id = Array.isArray(bookingId) ? bookingId[0] : bookingId;
   const { session: authSession } = useAuth();
 
   const [booking, setBooking] = useState<any>(null);
   const [liveSession, setLiveSession] = useState<MobileSession | null>(null);
-  const [payment, setPayment] = useState<PhysicalPayment | null>(null);
   const [startPin, setStartPin] = useState<string | null>(null);
   const [confirmingQuote, setConfirmingQuote] = useState(false);
   const [matchingStalled, setMatchingStalled] = useState(false);
@@ -57,6 +55,51 @@ export default function BookingDetailScreen() {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+
+  const [feedbackRating, setFeedbackRating] = useState(0);
+  const [feedbackComment, setFeedbackComment] = useState('');
+  const [feedbackBusy, setFeedbackBusy] = useState(false);
+  const [feedbackSubmitted, setFeedbackSubmitted] = useState(false);
+  const [feedbackError, setFeedbackError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!liveSession?.id || liveSession.status !== 'COMPLETED') return;
+    let cancelled = false;
+    void listMyFeedback()
+      .then(response => {
+        if (!cancelled) {
+          setFeedbackSubmitted(
+            response.data.some(item => item.sessionId === liveSession.id),
+          );
+        }
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [liveSession?.id, liveSession?.status]);
+
+  async function submitFeedback() {
+    if (!liveSession?.id || feedbackRating < 1 || feedbackRating > 5) return;
+    setFeedbackBusy(true);
+    setFeedbackError(null);
+    try {
+      await submitSessionFeedback(liveSession.id, {
+        rating: feedbackRating,
+        ...(feedbackComment.trim()
+          ? { comment: feedbackComment.trim() }
+          : {}),
+      });
+      setFeedbackSubmitted(true);
+    } catch (e) {
+      setFeedbackError(
+        getUserErrorMessage(
+          e,
+          'We could not submit your feedback. Please try again.',
+        ),
+      );
+    } finally {
+      setFeedbackBusy(false);
+    }
+  }
 
   const load = useCallback(async () => {
     if (!id || !authSession?.accessToken) return;
@@ -71,24 +114,12 @@ export default function BookingDetailScreen() {
       const sessionId = nextBooking?.session?.id;
       if (!sessionId) {
         setLiveSession(null);
-        setPayment(null);
         return;
       }
 
       const sessionResponse = await getSession(authSession.accessToken, sessionId);
       setLiveSession(sessionResponse.data);
 
-      if (
-        sessionResponse.data.status === 'COMPLETION_CONFIRMED' ||
-        sessionResponse.data.status === 'COMPLETED'
-      ) {
-        const payments = await listPhysicalPayments();
-        setPayment(
-          payments.data.find(item => item.bookingId === id) ?? null,
-        );
-      } else {
-        setPayment(null);
-      }
     } catch (e: unknown) {
       setError(
         getUserErrorMessage(
@@ -109,7 +140,7 @@ export default function BookingDetailScreen() {
   useEffect(() => {
     if (!booking || TERMINAL_BOOKING_STATUSES.has(String(booking.status))) return;
     const timer = setInterval(() => void load(), 5000);
-    return () => clearInterval(timer);
+  return () => clearInterval(timer);
   }, [booking?.status, load]);
 
   const assignment =
@@ -302,19 +333,38 @@ export default function BookingDetailScreen() {
 
       {booking ? (
         <>
+          <CareDetailsCard booking={booking} liveSession={liveSession} />
+
           <Card>
             <Label>Status</Label>
             <Text style={styles.status}>{bookingStatusLabel(booking.status)}</Text>
 
             {booking.pricingSnapshot?.finalAmount != null ? (
               <>
-                <Label>Confirmed total</Label>
+                <Label>
+                  {liveSession?.actualWorkedSeconds != null
+                    ? 'Final amount due'
+                    : 'Estimated total'}
+                </Label>
                 <Text style={styles.amount}>
                   {formatMoney(
-                    Number(booking.pricingSnapshot.finalAmount),
-                    booking.pricingSnapshot.currency,
+                    liveSession?.actualWorkedSeconds != null &&
+                    liveSession.billing?.expectedAmount != null
+                      ? Number(liveSession.billing.expectedAmount)
+                      : Number(booking.pricingSnapshot.finalAmount),
+                    liveSession?.billing?.currency ??
+                      booking.pricingSnapshot.currency,
                   )}
                 </Text>
+                {liveSession?.actualWorkedSeconds != null &&
+                liveSession.billing?.estimatedAmount != null ? (
+                  <Text style={styles.small}>
+                    Original estimate: {formatMoney(
+                      Number(liveSession.billing.estimatedAmount),
+                      liveSession.billing.currency,
+                    )}
+                  </Text>
+                ) : null}
               </>
             ) : null}
           </Card>
@@ -476,6 +526,50 @@ export default function BookingDetailScreen() {
             />
           ) : null}
 
+          {liveSession?.status === 'COMPLETED' ? (
+            <Card>
+              <Text style={styles.cardTitle}>How was your caretaker?</Text>
+              {feedbackSubmitted ? (
+                <Text style={styles.body}>Thanks for your feedback. Your rating helps CareTake maintain care quality.</Text>
+              ) : (
+                <>
+                  <Text style={styles.body}>Rate this completed care. You can also leave an optional comment.</Text>
+                  <View style={styles.feedbackStars}>
+                    {[1, 2, 3, 4, 5].map(value => (
+                      <Pressable
+                        key={value}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Rate ${value} out of 5`}
+                        onPress={() => setFeedbackRating(value)}
+                        style={[styles.feedbackStar, feedbackRating === value && styles.feedbackStarSelected]}
+                      >
+                        <Text style={[styles.feedbackStarText, feedbackRating === value && styles.feedbackStarTextSelected]}>{value}</Text>
+                      </Pressable>
+                    ))}
+                  </View>
+                  <TextInput
+                    value={feedbackComment}
+                    onChangeText={setFeedbackComment}
+                    placeholder="Optional comment"
+                    multiline
+                    maxLength={2000}
+                    style={styles.feedbackInput}
+                  />
+                  {feedbackError ? <Text style={styles.feedbackError}>{feedbackError}</Text> : null}
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Submit caretaker feedback"
+                    disabled={feedbackBusy || feedbackRating === 0}
+                    onPress={() => void submitFeedback()}
+                    style={[styles.primaryButton, (feedbackBusy || feedbackRating === 0) && styles.feedbackDisabled]}
+                  >
+                    {feedbackBusy ? <ActivityIndicator color="#fff" /> : <Text style={styles.primaryButtonText}>Submit feedback</Text>}
+                  </Pressable>
+                </>
+              )}
+            </Card>
+          ) : null}
+
           {['CANCELLED', 'EXPIRED'].includes(String(booking.status)) ? (
             <Card>
               <Text style={styles.cardTitle}>{booking.status === 'CANCELLED' ? 'Booking cancelled' : 'Booking closed'}</Text>
@@ -549,6 +643,8 @@ export default function BookingDetailScreen() {
 }
 
 function ActivityList({ session }: { session: MobileSession }) {
+  const theme = useCaretakeTheme();
+  const styles = createStyles(theme);
   if (!session.activities?.length) return null;
 
   return (
@@ -564,11 +660,117 @@ function ActivityList({ session }: { session: MobileSession }) {
   );
 }
 
+function careServiceLabel(value?: string | null) {
+  if (!value) return 'Care';
+  return value.toLowerCase().split('_')
+    .map(part => part.charAt(0).toUpperCase() + part.slice(1)).join(' ');
+}
+
+function careDurationLabel(booking: any, session: MobileSession | null) {
+  const explicit = Number(
+    booking?.requestedDurationMinutes ??
+    booking?.durationMinutes ??
+    session?.booking?.pricingSnapshot?.durationMinutes,
+  );
+  if (Number.isFinite(explicit) && explicit > 0) {
+    if (explicit % 60 === 0) {
+      const hours = explicit / 60;
+      return `${hours} ${hours === 1 ? 'hour' : 'hours'}`;
+    }
+    const h = Math.floor(explicit / 60);
+    const m = explicit % 60;
+    return h ? `${h}h ${m}m` : `${m} min`;
+  }
+  if (session?.scheduledStartAt && session?.scheduledEndAt) {
+    const minutes = Math.max(0, Math.round(
+      (new Date(session.scheduledEndAt).getTime() - new Date(session.scheduledStartAt).getTime()) / 60000,
+    ));
+    if (minutes % 60 === 0 && minutes > 0) {
+      const hours = minutes / 60;
+      return `${hours} ${hours === 1 ? 'hour' : 'hours'}`;
+    }
+    if (minutes > 0) return `${minutes} min`;
+  }
+  return 'Duration pending';
+}
+
+function durationFromSeconds(seconds: number) {
+  const total = Math.max(0, Math.ceil(seconds / 60));
+  const h = Math.floor(total / 60);
+  const m = total % 60;
+  return h ? `${h}h ${m}m` : `${m} min`;
+}
+
+function careDateTime(value?: string | null) {
+  if (!value) return 'Time pending';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return 'Time pending';
+  return date.toLocaleString([], {
+    weekday: 'short', month: 'short', day: 'numeric',
+    hour: 'numeric', minute: '2-digit',
+  });
+}
+
+function CareDetailsCard({ booking, liveSession }: { booking: any; liveSession: MobileSession | null }) {
+  const theme = useCaretakeTheme();
+  const styles = createStyles(theme);
+  const startAt = liveSession?.scheduledStartAt ?? booking?.requestedStartAt;
+  const recipient = booking?.careRecipient
+    ? [booking.careRecipient.firstName, booking.careRecipient.lastName].filter(Boolean).join(' ')
+    : booking?.recipient?.name ?? null;
+  const location =
+    booking?.serviceLocation?.label ||
+    booking?.serviceLocation?.addressText ||
+    liveSession?.booking?.serviceLocation?.label ||
+    liveSession?.booking?.serviceLocation?.addressText ||
+    'Location pending';
+
+  return (
+    <View style={styles.careDetailsCard}>
+      <Text style={styles.careDetailsEyebrow}>CARE DETAILS</Text>
+      <Text style={styles.careDetailsTitle}>
+        {careServiceLabel(booking?.serviceType ?? liveSession?.booking?.serviceType)}
+      </Text>
+      <Text style={styles.careDetailsLine}>
+        Requested: {careDurationLabel(booking, liveSession)} · estimate basis
+      </Text>
+      {liveSession?.actualWorkedSeconds != null ? (
+        <>
+          <Text style={styles.careDetailsLine}>
+            Actual care: {durationFromSeconds(liveSession.actualWorkedSeconds)} · final charge basis
+          </Text>
+          {liveSession.billing?.expectedAmount != null ? (
+            <Text style={styles.careDetailsLine}>
+              Final amount due: {formatMoney(
+                liveSession.billing.expectedAmount,
+                liveSession.billing.currency,
+              )}
+            </Text>
+          ) : null}
+        </>
+      ) : liveSession?.startedAt ? (
+        <Text style={styles.careDetailsLine}>Actual care: in progress</Text>
+      ) : null}
+      <Text style={styles.careDetailsLine}>{careDateTime(startAt)}</Text>
+      <Text style={styles.careDetailsLine}>
+        {[recipient, location].filter(Boolean).join(' · ')}
+      </Text>
+      {booking?.publicCode ? (
+        <Text style={styles.careDetailsCode}>{booking.publicCode}</Text>
+      ) : null}
+    </View>
+  );
+}
+
 function Card({ children }: { children: React.ReactNode }) {
+  const theme = useCaretakeTheme();
+  const styles = createStyles(theme);
   return <View style={styles.card}>{children}</View>;
 }
 
 function Label({ children }: { children: React.ReactNode }) {
+  const theme = useCaretakeTheme();
+  const styles = createStyles(theme);
   return <Text style={styles.label}>{children}</Text>;
 }
 
@@ -592,7 +794,16 @@ function formatMoney(amount: number, currency = 'UGX') {
   return `${currency || 'UGX'} ${Math.max(0, Math.round(amount)).toLocaleString()}`;
 }
 
-const styles = StyleSheet.create({
+function createStyles(theme: ReturnType<typeof useCaretakeTheme>) { return StyleSheet.create({
+  feedbackStars: { flexDirection: 'row', gap: 8, marginTop: 12, marginBottom: 12 },
+  feedbackStar: { width: 42, height: 42, borderRadius: 21, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: 'theme.colors.border' },
+  feedbackStarSelected: { backgroundColor: theme.colors.primary, borderColor: theme.colors.primary },
+  feedbackStarText: { fontSize: 16, fontWeight: '700', color: 'theme.colors.textSecondary' },
+  feedbackStarTextSelected: { color:theme.colors.textInverse },
+  feedbackInput: { minHeight: 88, borderWidth: 1, borderColor: 'theme.colors.border', borderRadius: 12, padding: 12, textAlignVertical: 'top', marginBottom: 10 },
+  feedbackError: { color: 'theme.colors.danger', marginBottom: 8 },
+  feedbackDisabled: { opacity: 0.5 },
+
   bodyText: {...careTypography.body, color: theme.colors.textSecondary},
   screen: { flex: 1, backgroundColor: theme.colors.background },
   content: { paddingBottom: 120 },
@@ -604,6 +815,20 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   loadingText: {...careTypography.body, color: theme.colors.textSecondary},
+  careDetailsCard: {
+    marginHorizontal: 20,
+    marginBottom: 12,
+    padding: 16,
+    borderRadius: theme.radius.lg,
+    backgroundColor: theme.colors.primarySoft,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+  },
+  careDetailsEyebrow: {...careTypography.label, color: theme.colors.primary},
+  careDetailsTitle: {...careTypography.headline, marginTop: 5, color: theme.colors.text},
+  careDetailsLine: {...careTypography.body, marginTop: 4, color: theme.colors.textSecondary},
+  careDetailsCode: {...careTypography.caption, marginTop: 7, color: theme.colors.textSecondary},
+
   card: {
     marginHorizontal: 20,
     marginBottom: 12,
@@ -651,7 +876,7 @@ const styles = StyleSheet.create({
     marginTop: 16,
     paddingHorizontal: 16,
   },
-  primaryButtonText: {...careTypography.button, color: '#FFFFFF', textAlign: 'center'},
+  primaryButtonText: {...careTypography.button, color:theme.colors.textInverse, textAlign: 'center'},
   secondaryButton: {
     marginHorizontal: 20,
     minHeight: 50,
@@ -689,7 +914,6 @@ const styles = StyleSheet.create({
   },
   activityTitle: {...careTypography.headline, flex: 1, color: theme.colors.text},
   activityStatus: {...careTypography.label, color: theme.colors.textSecondary},
-  paymentAmount: {...careTypography.headline, color: theme.colors.text, marginTop: 14},
   successBox: {
     marginTop: 14,
     padding: 14,
@@ -732,5 +956,5 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     backgroundColor: theme.colors.danger,
   },
-  dangerButtonText: {...careTypography.button, color: '#fff'},
-});
+  dangerButtonText: {...careTypography.button, color:theme.colors.textInverse},
+}); }

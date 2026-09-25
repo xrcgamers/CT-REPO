@@ -1,6 +1,6 @@
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { ScreenHeader } from '@/features/client/components/ScreenHeader';
-import { mobileTheme as theme } from '@/design';
+import { useCaretakeTheme } from '@/hooks/use-caretake-theme';
 
 const sections = [
   ['Baby Care', 'Support for routine non-medical childcare needs according to the booked scope and caretaker qualifications.'],
@@ -10,6 +10,8 @@ const sections = [
 ];
 
 export default function AboutScreen() {
+  const theme = useCaretakeTheme();
+  const styles = createStyles(theme);
   return (
     <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
       <ScreenHeader title="About Caretake" subtitle="Understand the services before placing an order." />
@@ -27,7 +29,7 @@ export default function AboutScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(theme: ReturnType<typeof useCaretakeTheme>) { return StyleSheet.create({
   screen: {
     flex: 1,
     backgroundColor: theme.colors.background,
@@ -65,4 +67,4 @@ const styles = StyleSheet.create({
     ...theme.typography.headline,
     color: theme.colors.primaryDark,
   },
-});
+}); }

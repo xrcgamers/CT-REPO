@@ -118,7 +118,7 @@ export default function AccountScreen() {
         <Text style={styles.title}>Account</Text>
 
         <Text style={styles.subtitle}>
-          Manage your profile, work access and contact details.
+          Manage your profile, work access and account.
         </Text>
 
         <View style={styles.profile}>
@@ -130,13 +130,13 @@ export default function AccountScreen() {
 
           <Text style={styles.name}>
             {[user?.firstName, user?.lastName].filter(Boolean).join(' ') ||
-              'CareTake CareTaker'}
+              'CareTake Caretaker'}
           </Text>
 
           {user?.email ? <Text style={styles.meta}>{user.email}</Text> : null}
 
           <View style={styles.completeBadge}>
-            <Text style={styles.completeBadgeText}>CareTaker account</Text>
+            <Text style={styles.completeBadgeText}>Caretaker account</Text>
           </View>
         </View>
 
@@ -220,20 +220,24 @@ export default function AccountScreen() {
         <Text style={styles.sectionTitle}>Work</Text>
         <View style={styles.list}>
           <Row
-            label="My schedule"
-            description="Confirmed and upcoming care assignments"
+            label="Activity"
+            description="Upcoming and completed care assignments"
             onPress={() => router.push('/(caretaker)/schedule')}
+          />
+          <Row
+            label="Care"
+            description="Care requests and active care"
+            onPress={() => router.push('/(caretaker)/caretake')}
             last
           />
         </View>
 
         <Text style={styles.sectionTitle}>Account access</Text>
         <View style={styles.accountNote}>
-          <Text style={styles.accountNoteTitle}>CareTaker account</Text>
+          <Text style={styles.accountNoteTitle}>Caretaker account</Text>
           <Text style={styles.accountNoteBody}>
-            Your approved services, qualifications and account security are managed
-            through CareTake verification. Contact CareTake support when those details
-            need to change.
+            Your approved services and qualifications are managed by CareTake.
+            Contact CareTake support when those work details or account access need to change.
           </Text>
         </View>
 

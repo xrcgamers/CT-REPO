@@ -33,7 +33,7 @@ import {
   ApiError,
 } from '@/lib/api';
 
-import { mobileTheme as theme } from '@/design';
+import { useCaretakeTheme } from '@/hooks/use-caretake-theme';
 
 function firstParam(
   value:
@@ -74,6 +74,8 @@ function errorMessage(
 }
 
 export default function ActivateCareTakerScreen() {
+  const theme = useCaretakeTheme();
+  const styles = createStyles(theme);
   const params =
     useLocalSearchParams<{
       activationId?: string;
@@ -582,6 +584,8 @@ function Field({
   error,
   ...props
 }: FieldProps) {
+  const theme = useCaretakeTheme();
+  const styles = createStyles(theme);
   return (
     <View
       style={
@@ -630,8 +634,7 @@ function Field({
   );
 }
 
-const styles =
-  StyleSheet.create({
+function createStyles(theme: ReturnType<typeof useCaretakeTheme>) { return StyleSheet.create({
     flex: {
       flex: 1,
     },
@@ -682,7 +685,7 @@ const styles =
     ...careTypography.headline,
       marginTop: 9,
       color:
-        theme.colors.surface,
+        theme.colors.text,
     },
 
     subtitle: {
@@ -720,7 +723,7 @@ const styles =
     label: {
     ...careTypography.label,
       color:
-        theme.colors.surface,
+        theme.colors.text,
     },
 
     input: {
@@ -734,7 +737,7 @@ const styles =
         theme.colors.surface,
       paddingHorizontal: 15,
       color:
-        theme.colors.surface,
+        theme.colors.text,
     },
 
     inputError: {
@@ -786,7 +789,7 @@ const styles =
     checkmark: {
     ...careTypography.body,
       color:
-        theme.colors.background,
+        theme.colors.textInverse,
     },
 
     showPasswordText: {
@@ -819,7 +822,7 @@ const styles =
     activateText: {
     ...careTypography.body,
       color:
-        theme.colors.background,
+        theme.colors.textInverse,
     },
 
     helpCard: {
@@ -836,7 +839,7 @@ const styles =
     helpTitle: {
     ...careTypography.headline,
       color:
-        theme.colors.surface,
+        theme.colors.text,
     },
 
     helpBody: {
@@ -845,4 +848,4 @@ const styles =
       color:
         theme.colors.textSecondary,
     },
-  });
+  }); }

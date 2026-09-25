@@ -5,9 +5,17 @@ import {
 import {
   FinanceController,
 } from './finance.controller';
+
+import {
+  ContractFinanceController,
+} from './contract-finance.controller';
 import {
   FinanceService,
 } from './finance.service';
+
+import {
+  ContractFinanceService,
+} from './contract-finance.service';
 import {
   CommunicationsModule,
 } from '../communications/communications.module';
@@ -16,9 +24,11 @@ import {
   imports: [CommunicationsModule],
   controllers: [
     FinanceController,
+    ContractFinanceController,
   ],
   providers: [
     FinanceService,
+    ContractFinanceService,
   ],
   exports: [
     FinanceService,

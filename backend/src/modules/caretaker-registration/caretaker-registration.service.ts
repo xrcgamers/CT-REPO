@@ -1,4 +1,4 @@
-import {
+﻿import {
   BadRequestException,
   ConflictException,
   Injectable,
@@ -9,6 +9,10 @@ import {
   AuthProvider,
   AvailabilityStatus,
   CandidateStatus,
+  CandidateRequirementScope,
+  CandidateRequirementStatus,
+  CandidateReviewStatus,
+  ServiceType,
   CaretakerStatus,
   CompanyAgreementStatus,
   DuplicateReviewStatus,
@@ -128,25 +132,23 @@ export class CaretakerRegistrationService {
           interviewNotes: dto.interviewNotes?.trim(),
           internalNotes: dto.internalNotes?.trim(),
           createdById: staffUserId,
-          status: possibleDuplicate
-            ? CandidateStatus.NEEDS_REVIEW
-            : CandidateStatus.ENTERED,
+          // Candidate v2 cutoff: every newly-created candidate enters the
+          // v2 lifecycle. Duplicate state remains independent and is enforced
+          // as a readiness blocker until Staff resolves it.
+          status: CandidateStatus.DRAFT,
           duplicateReviewStatus: possibleDuplicate
             ? DuplicateReviewStatus.POSSIBLE_DUPLICATE
             : DuplicateReviewStatus.CLEAR,
           duplicateOfCandidateId: possibleDuplicate?.id,
+          requestedServices: serviceTypes.length
+            ? {
+                create: serviceTypes.map((serviceType) => ({
+                  serviceType,
+                })),
+              }
+            : undefined,
         },
       });
-
-      if (serviceTypes.length > 0) {
-        await tx.candidateServiceEligibility.createMany({
-          data: serviceTypes.map((serviceType) => ({
-            candidateId: row.id,
-            serviceType,
-            approvedById: staffUserId,
-          })),
-        });
-      }
 
       await tx.auditLog.create({
         data: {
@@ -160,7 +162,7 @@ export class CaretakerRegistrationService {
             interviewReference,
             status: row.status,
             duplicateReviewStatus: row.duplicateReviewStatus,
-            serviceTypes,
+            requestedServiceTypes: serviceTypes,
           } as Prisma.InputJsonValue,
         },
       });
@@ -187,6 +189,7 @@ export class CaretakerRegistrationService {
         where: status ? { status } : undefined,
         include: {
           serviceEligibilities: true,
+          requestedServices: { orderBy: { createdAt: 'asc' } },
           agreements: {
             select: {
               id: true,
@@ -206,6 +209,18 @@ export class CaretakerRegistrationService {
       where: { id: candidateId },
       include: {
         serviceEligibilities: true,
+        requestedServices: { orderBy: { createdAt: 'asc' } },
+        reviewCycles: {
+          orderBy: { cycleNumber: 'desc' },
+          take: 1,
+          include: {
+            assessments: {
+              include: { requirement: true },
+              orderBy: { createdAt: 'asc' },
+            },
+            overrides: { orderBy: { grantedAt: 'desc' } },
+          },
+        },
         agreements: { orderBy: { createdAt: 'desc' } },
         importBatch: true,
         importRow: true,
@@ -225,10 +240,31 @@ export class CaretakerRegistrationService {
       throw new NotFoundException('Candidate not found');
     }
 
+    const requirementDefinitions =
+      await this.prisma.candidateRequirementDefinition.findMany({
+        where: { active: true },
+        orderBy: [{ scope: 'asc' }, { sortOrder: 'asc' }, { code: 'asc' }],
+      });
+
+    const usesV2Readiness =
+      candidate.requestedServices.length > 0 ||
+      candidate.reviewCycles.length > 0 ||
+      new Set<CandidateStatus>([
+        CandidateStatus.DRAFT,
+        CandidateStatus.IN_REVIEW,
+        CandidateStatus.READY_FOR_DECISION,
+        CandidateStatus.ACCEPTED,
+        CandidateStatus.REJECTED,
+      ]).has(candidate.status);
+
     return {
       success: true,
       data: candidate,
       readiness: await this.calculateReadiness(candidateId),
+      v2Readiness: usesV2Readiness
+        ? await this.calculateV2Readiness(candidateId)
+        : null,
+      requirementDefinitions,
     };
   }
 
@@ -369,7 +405,8 @@ export class CaretakerRegistrationService {
           DuplicateReviewStatus.CONFIRMED_DIFFERENT_PERSON,
         duplicateOfCandidateId: null,
         duplicateOfCaretakerId: null,
-        status: CandidateStatus.ENTERED,
+        // Duplicate review is independent of the Candidate v2 lifecycle.
+        // Preserve DRAFT/IN_REVIEW/etc. instead of forcing legacy ENTERED.
       },
     });
 
@@ -395,6 +432,364 @@ export class CaretakerRegistrationService {
     };
   }
 
+
+  async startV2Review(
+    staffUserId: string,
+    candidateId: string,
+    metadata: RequestMetadata,
+  ) {
+    const candidate = await this.requireCandidate(candidateId);
+    if (candidate.status === CandidateStatus.REGISTERED) {
+      throw new BadRequestException('Registered candidates cannot start a new recruitment review');
+    }
+
+    const last = await this.prisma.candidateReviewCycle.findFirst({
+      where: { candidateId },
+      orderBy: { cycleNumber: 'desc' },
+      select: { cycleNumber: true, status: true },
+    });
+    if (
+      last &&
+      last.status !== CandidateReviewStatus.REJECTED &&
+      last.status !== CandidateReviewStatus.ACCEPTED
+    ) {
+      throw new BadRequestException('Candidate already has an open review cycle');
+    }
+
+    let cycle;
+    try {
+      cycle = await this.prisma.$transaction(async (tx) => {
+        const created = await tx.candidateReviewCycle.create({
+          data: {
+            candidateId,
+            cycleNumber: (last?.cycleNumber ?? 0) + 1,
+            status: CandidateReviewStatus.IN_REVIEW,
+            openedById: staffUserId,
+          },
+        });
+        await tx.caretakerCandidate.update({
+          where: { id: candidateId },
+          data: { status: CandidateStatus.IN_REVIEW },
+        });
+        return created;
+      });
+    } catch (error) {
+      // Another request may have created the same next cycle after our
+      // initial read. Translate that race into the existing domain behavior
+      // instead of leaking a raw Prisma uniqueness error.
+      const current = await this.prisma.candidateReviewCycle.findFirst({
+        where: { candidateId },
+        orderBy: { cycleNumber: 'desc' },
+        select: { status: true },
+      });
+      if (
+        current &&
+        current.status !== CandidateReviewStatus.REJECTED &&
+        current.status !== CandidateReviewStatus.ACCEPTED
+      ) {
+        throw new BadRequestException('Candidate already has an open review cycle');
+      }
+      throw error;
+    }
+
+    await this.audit(staffUserId, 'CT_CANDIDATE_REVIEW_STARTED', 'CaretakerCandidate',
+      candidateId, metadata, undefined, { reviewCycleId: cycle.id, cycleNumber: cycle.cycleNumber });
+    return { success: true, data: cycle, readiness: await this.calculateV2Readiness(candidateId) };
+  }
+
+  async setV2Requirement(
+    staffUserId: string,
+    candidateId: string,
+    requirementCode: string,
+    input: {
+      status: CandidateRequirementStatus;
+      serviceType?: ServiceType;
+      reference?: string;
+      notes?: string;
+    },
+    metadata: RequestMetadata,
+  ) {
+    await this.requireCandidate(candidateId);
+    const cycle = await this.requireOpenV2Cycle(candidateId);
+    const definition = await this.prisma.candidateRequirementDefinition.findUnique({
+      where: { code: requirementCode.trim().toUpperCase() },
+    });
+    if (!definition || !definition.active) throw new NotFoundException('Active requirement definition not found');
+
+    if (definition.scope === CandidateRequirementScope.CORE && input.serviceType) {
+      throw new BadRequestException('Core requirements cannot have a service type');
+    }
+    if (definition.scope === CandidateRequirementScope.SERVICE && !input.serviceType) {
+      throw new BadRequestException('Service requirements require a service type');
+    }
+    if (definition.nonOverridable && input.status === CandidateRequirementStatus.NOT_APPLICABLE) {
+      throw new BadRequestException('A non-overridable requirement must explicitly pass');
+    }
+
+    if (definition.scope === CandidateRequirementScope.SERVICE) {
+      const requestedService = await this.prisma.candidateRequestedService.findUnique({
+        where: {
+          candidateId_serviceType: {
+            candidateId,
+            serviceType: input.serviceType!,
+          },
+        },
+        select: { id: true },
+      });
+      if (!requestedService) {
+        throw new BadRequestException(
+          'This service is not part of the candidate requested service review scope',
+        );
+      }
+    }
+
+    const existing = await this.prisma.candidateRequirementAssessment.findFirst({
+      where: {
+        reviewCycleId: cycle.id,
+        requirementId: definition.id,
+        serviceType: input.serviceType ?? null,
+      },
+    });
+    const data = {
+      status: input.status,
+      reference: input.reference?.trim() || null,
+      notes: input.notes?.trim() || null,
+      assessedById: staffUserId,
+      assessedAt: new Date(),
+    };
+
+    let assessment;
+    if (existing) {
+      assessment = await this.prisma.candidateRequirementAssessment.update({
+        where: { id: existing.id },
+        data,
+      });
+    } else {
+      try {
+        assessment = await this.prisma.candidateRequirementAssessment.create({
+          data: {
+            candidateId,
+            reviewCycleId: cycle.id,
+            requirementId: definition.id,
+            serviceType: input.serviceType,
+            ...data,
+          },
+        });
+      } catch (error) {
+        // A concurrent request may have inserted the same logical assessment
+        // after our read. Re-read and update that row instead of surfacing a
+        // raw unique-constraint error.
+        const concurrent = await this.prisma.candidateRequirementAssessment.findFirst({
+          where: {
+            reviewCycleId: cycle.id,
+            requirementId: definition.id,
+            serviceType: input.serviceType ?? null,
+          },
+        });
+        if (!concurrent) throw error;
+        assessment = await this.prisma.candidateRequirementAssessment.update({
+          where: { id: concurrent.id },
+          data,
+        });
+      }
+    }
+
+    await this.audit(staffUserId, 'CT_CANDIDATE_REQUIREMENT_ASSESSED',
+      'CandidateRequirementAssessment', assessment.id, metadata, existing,
+      { requirementCode: definition.code, serviceType: input.serviceType ?? null, ...data });
+
+    const readiness = await this.calculateV2Readiness(candidateId);
+    await this.syncV2ReadinessStatus(candidateId, cycle.id, readiness.ready);
+    return { success: true, data: assessment, readiness };
+  }
+
+  async getV2Readiness(candidateId: string) {
+    await this.requireCandidate(candidateId);
+    return { success: true, data: await this.calculateV2Readiness(candidateId) };
+  }
+
+  async grantV2Override(
+    staffUserId: string,
+    candidateId: string,
+    input: { serviceType: ServiceType; requirementCode?: string; reason: string; expiresAt?: string },
+    metadata: RequestMetadata,
+  ) {
+    await this.requireCandidate(candidateId);
+    const cycle = await this.requireOpenV2Cycle(candidateId);
+    if (!input.reason?.trim()) throw new BadRequestException('Override reason is required');
+
+    let requirementId: string | undefined;
+    if (input.requirementCode) {
+      const definition = await this.prisma.candidateRequirementDefinition.findUnique({
+        where: { code: input.requirementCode.trim().toUpperCase() },
+      });
+      if (!definition || !definition.active) throw new NotFoundException('Active requirement definition not found');
+      if (definition.nonOverridable) {
+        throw new BadRequestException(definition.label + ' is a non-overridable CareTake safety gate');
+      }
+      if (definition.scope !== CandidateRequirementScope.SERVICE) {
+        throw new BadRequestException('MVP1 overrides are service-specific requirements only');
+      }
+      requirementId = definition.id;
+    }
+
+    const expiresAt = input.expiresAt ? new Date(input.expiresAt) : undefined;
+    if (expiresAt && Number.isNaN(expiresAt.getTime())) throw new BadRequestException('Invalid override expiry date');
+
+    const override = await this.prisma.candidateEligibilityOverride.create({
+      data: {
+        candidateId,
+        reviewCycleId: cycle.id,
+        serviceType: input.serviceType,
+        requirementId,
+        reason: input.reason.trim(),
+        grantedById: staffUserId,
+        expiresAt,
+      },
+    });
+    await this.audit(staffUserId, 'CT_CANDIDATE_ELIGIBILITY_OVERRIDE_GRANTED',
+      'CandidateEligibilityOverride', override.id, metadata, undefined, override, input.reason.trim());
+
+    const readiness = await this.calculateV2Readiness(candidateId);
+    await this.syncV2ReadinessStatus(candidateId, cycle.id, readiness.ready);
+    return { success: true, data: override, readiness };
+  }
+
+  async revokeV2Override(
+    staffUserId: string,
+    candidateId: string,
+    overrideId: string,
+    reason: string,
+    metadata: RequestMetadata,
+  ) {
+    await this.requireCandidate(candidateId);
+    if (!reason?.trim()) throw new BadRequestException('Revocation reason is required');
+    const existing = await this.prisma.candidateEligibilityOverride.findFirst({
+      where: { id: overrideId, candidateId, revokedAt: null },
+    });
+    if (!existing) throw new NotFoundException('Active override not found');
+    const updated = await this.prisma.candidateEligibilityOverride.update({
+      where: { id: overrideId },
+      data: { revokedAt: new Date(), revokedById: staffUserId, revocationReason: reason.trim() },
+    });
+    await this.audit(staffUserId, 'CT_CANDIDATE_ELIGIBILITY_OVERRIDE_REVOKED',
+      'CandidateEligibilityOverride', overrideId, metadata, existing, updated, reason.trim());
+    const readiness = await this.calculateV2Readiness(candidateId);
+    await this.syncV2ReadinessStatus(candidateId, existing.reviewCycleId, readiness.ready);
+    return { success: true, data: updated, readiness };
+  }
+
+  async rejectV2Candidate(
+    staffUserId: string,
+    candidateId: string,
+    reason: string,
+    metadata: RequestMetadata,
+  ) {
+    if (!reason?.trim()) throw new BadRequestException('Rejection reason is required');
+    await this.requireCandidate(candidateId);
+    const cycle = await this.requireOpenV2Cycle(candidateId);
+    const now = new Date();
+    await this.prisma.$transaction([
+      this.prisma.candidateReviewCycle.update({
+        where: { id: cycle.id },
+        data: { status: CandidateReviewStatus.REJECTED, decidedById: staffUserId, decidedAt: now, decisionNote: reason.trim() },
+      }),
+      this.prisma.caretakerCandidate.update({
+        where: { id: candidateId },
+        data: { status: CandidateStatus.REJECTED },
+      }),
+    ]);
+    await this.audit(staffUserId, 'CT_CANDIDATE_REJECTED', 'CaretakerCandidate',
+      candidateId, metadata, undefined, { reviewCycleId: cycle.id }, reason.trim());
+    return { success: true, message: 'Candidate rejected. Review history has been preserved.' };
+  }
+
+  async reopenV2Candidate(
+    staffUserId: string,
+    candidateId: string,
+    metadata: RequestMetadata,
+  ) {
+    const candidate = await this.requireCandidate(candidateId);
+    if (candidate.status !== CandidateStatus.REJECTED) {
+      throw new BadRequestException('Only a rejected candidate can be reopened');
+    }
+    return this.startV2Review(staffUserId, candidateId, metadata);
+  }
+
+  async acceptV2Candidate(
+    staffUserId: string,
+    candidateId: string,
+    dto: RegisterCandidateDto,
+    metadata: RequestMetadata,
+  ) {
+    const readiness = await this.calculateV2Readiness(candidateId);
+    if (!readiness.ready || !readiness.reviewCycleId) {
+      throw new BadRequestException({
+        message: 'Candidate is not ready for acceptance',
+        readiness,
+      });
+    }
+
+    const usableServices = readiness.services.filter(
+      (item) => item.status === 'ELIGIBLE' || item.status === 'OVERRIDDEN',
+    );
+    if (!usableServices.length) {
+      throw new BadRequestException('At least one eligible service is required');
+    }
+
+    await this.prisma.$transaction(async (tx) => {
+      await tx.candidateServiceEligibility.deleteMany({ where: { candidateId } });
+      await tx.candidateServiceEligibility.createMany({
+        data: usableServices.map((item) => ({
+          candidateId,
+          serviceType: item.serviceType,
+          approvedById: staffUserId,
+          notes: item.status === 'OVERRIDDEN' ? 'Candidate v2 eligibility override applied' : 'Candidate v2 eligibility rule passed',
+        })),
+      });
+    });
+
+    return this.register(staffUserId, candidateId, dto, metadata);
+  }
+
+  async bulkAcceptV2Candidates(
+    staffUserId: string,
+    candidateIds: string[],
+    metadata: RequestMetadata,
+  ) {
+    const uniqueIds = [...new Set(candidateIds)];
+    if (!uniqueIds.length) throw new BadRequestException('At least one candidate is required');
+    if (uniqueIds.length > 100) throw new BadRequestException('Bulk acceptance is limited to 100 candidates at a time');
+
+    const results: Array<{ candidateId: string; success: boolean; data?: unknown; error?: string }> = [];
+    for (const candidateId of uniqueIds) {
+      try {
+        const result = await this.acceptV2Candidate(
+          staffUserId,
+          candidateId,
+          {} as RegisterCandidateDto,
+          metadata,
+        );
+        results.push({ candidateId, success: true, data: result.data });
+      } catch (error) {
+        results.push({
+          candidateId,
+          success: false,
+          error: error instanceof Error ? error.message : 'Candidate acceptance failed',
+        });
+      }
+    }
+    return {
+      success: true,
+      data: {
+        requested: uniqueIds.length,
+        accepted: results.filter((item) => item.success).length,
+        failed: results.filter((item) => !item.success).length,
+        results,
+      },
+    };
+  }
+
   async register(
     staffUserId: string,
     candidateId: string,
@@ -407,7 +802,14 @@ export class CaretakerRegistrationService {
       throw new BadRequestException('Candidate is already registered');
     }
 
-    const readiness = await this.calculateReadiness(candidateId);
+    const usesV2Readiness =
+      candidate.status === CandidateStatus.IN_REVIEW ||
+      candidate.status === CandidateStatus.READY_FOR_DECISION ||
+      candidate.status === CandidateStatus.ACCEPTED ||
+      candidate.status === CandidateStatus.REJECTED;
+    const readiness = usesV2Readiness
+      ? await this.calculateV2Readiness(candidateId)
+      : await this.calculateReadiness(candidateId);
     if (!readiness.ready) {
       throw new BadRequestException({
         message: 'Candidate is not ready for registration',
@@ -542,6 +944,18 @@ export class CaretakerRegistrationService {
         },
       });
 
+      if (usesV2Readiness && 'reviewCycleId' in readiness && readiness.reviewCycleId) {
+        await tx.candidateReviewCycle.update({
+          where: { id: readiness.reviewCycleId },
+          data: {
+            status: CandidateReviewStatus.ACCEPTED,
+            decidedById: staffUserId,
+            decidedAt: now,
+            decisionNote: 'Accepted and registered through Candidate v2',
+          },
+        });
+      }
+
       const otp = await tx.oTP.create({
         data: {
           userId: user.id,
@@ -590,24 +1004,41 @@ export class CaretakerRegistrationService {
 
     try {
       await this.mailer.sendActivation(email, activationCode, publicCode);
-    } catch (error) {
-      throw error;
+      return {
+        success: true,
+        message:
+          'Caretaker registered. Activation instructions sent by email.',
+        data: {
+          candidateId: result.candidateId,
+          caretakerId: result.caretaker.id,
+          publicCode: result.caretaker.publicCode,
+          activationId: result.activationId,
+          activationDelivery: 'SENT' as const,
+          operationalStatus: result.caretaker.operationalStatus,
+          services: result.services,
+          languages: result.languages,
+        },
+      };
+    } catch {
+      // Registration and activation challenge are already committed. Do not
+      // report the business operation as failed; Staff can use the existing
+      // resendActivation flow to issue and deliver a fresh challenge.
+      return {
+        success: true,
+        message:
+          'Caretaker registered, but the activation email could not be delivered. Resend activation before the caretaker attempts to activate.',
+        data: {
+          candidateId: result.candidateId,
+          caretakerId: result.caretaker.id,
+          publicCode: result.caretaker.publicCode,
+          activationId: result.activationId,
+          activationDelivery: 'FAILED' as const,
+          operationalStatus: result.caretaker.operationalStatus,
+          services: result.services,
+          languages: result.languages,
+        },
+      };
     }
-
-    return {
-      success: true,
-      message:
-        'Caretaker registered. Activation instructions sent by email.',
-      data: {
-        candidateId: result.candidateId,
-        caretakerId: result.caretaker.id,
-        publicCode: result.caretaker.publicCode,
-        activationId: result.activationId,
-        operationalStatus: result.caretaker.operationalStatus,
-        services: result.services,
-        languages: result.languages,
-      },
-    };
   }
 
   async resendActivation(
@@ -814,6 +1245,147 @@ export class CaretakerRegistrationService {
     };
   }
 
+
+  private async requireOpenV2Cycle(candidateId: string) {
+    const cycle = await this.prisma.candidateReviewCycle.findFirst({
+      where: {
+        candidateId,
+        status: { in: [CandidateReviewStatus.DRAFT, CandidateReviewStatus.IN_REVIEW, CandidateReviewStatus.READY_FOR_DECISION] },
+      },
+      orderBy: { cycleNumber: 'desc' },
+    });
+    if (!cycle) throw new BadRequestException('Candidate does not have an open review cycle');
+    return cycle;
+  }
+
+  private async calculateV2Readiness(candidateId: string) {
+    const candidate = await this.prisma.caretakerCandidate.findUnique({
+      where: { id: candidateId },
+      include: {
+        requestedServices: {
+          select: { serviceType: true },
+          orderBy: { createdAt: 'asc' },
+        },
+        reviewCycles: {
+          orderBy: { cycleNumber: 'desc' },
+          take: 1,
+          include: {
+            assessments: { include: { requirement: true } },
+            overrides: true,
+          },
+        },
+      },
+    });
+    if (!candidate) throw new NotFoundException('Candidate not found');
+    const cycle = candidate.reviewCycles[0];
+    if (!cycle) {
+      return { ready: false, reviewCycleId: null, blockers: [{ code: 'REVIEW_REQUIRED', message: 'Start a candidate review cycle.' }], services: [] };
+    }
+
+    const now = new Date();
+    const activeOverrides = cycle.overrides.filter((o) => !o.revokedAt && (!o.expiresAt || o.expiresAt > now));
+    const blockers: Array<{ code: string; message: string }> = [];
+
+    if (!candidate.email) blockers.push({ code: 'EMAIL_REQUIRED', message: 'A valid email is required for account activation.' });
+    if (candidate.duplicateReviewStatus !== DuplicateReviewStatus.CLEAR &&
+        candidate.duplicateReviewStatus !== DuplicateReviewStatus.CONFIRMED_DIFFERENT_PERSON) {
+      blockers.push({ code: 'DUPLICATE_REVIEW_REQUIRED', message: 'Duplicate review must be cleared before acceptance.' });
+    }
+
+    const coreDefinitions = await this.prisma.candidateRequirementDefinition.findMany({
+      where: { active: true, scope: CandidateRequirementScope.CORE },
+      orderBy: { sortOrder: 'asc' },
+    });
+    for (const definition of coreDefinitions) {
+      const assessment = cycle.assessments.find((a) => a.requirementId === definition.id && !a.serviceType);
+      const satisfied = assessment?.status === CandidateRequirementStatus.PASSED ||
+        (!definition.nonOverridable && assessment?.status === CandidateRequirementStatus.NOT_APPLICABLE);
+      if (!satisfied) {
+        blockers.push({
+          code: 'REQUIREMENT_' + definition.code,
+          message: definition.label + ' must be completed' + (definition.nonOverridable ? ' and passed; it cannot be overridden' : '') + '.',
+        });
+      }
+    }
+
+    // Candidate v2 requested services are the authoritative review scope.
+    // Assessments determine eligibility within that scope; they do not create
+    // additional service scope implicitly.
+    const serviceTypes = candidate.requestedServices.map((row) => row.serviceType);
+
+    const serviceRequirement = (serviceType: ServiceType, code: string) =>
+      cycle.assessments.find((a) => a.serviceType === serviceType && a.requirement.code === code);
+
+    const requirementPass = (serviceType: ServiceType, code: string) => {
+      const assessment = serviceRequirement(serviceType, code);
+      if (assessment?.status === CandidateRequirementStatus.PASSED) {
+        return { passed: true, overridden: false, status: assessment.status };
+      }
+      const overridden = !!assessment && activeOverrides.some((o) =>
+        o.serviceType === serviceType &&
+        (!o.requirementId || o.requirementId === assessment.requirementId));
+      return {
+        passed: overridden,
+        overridden,
+        status: assessment?.status ?? CandidateRequirementStatus.PENDING,
+      };
+    };
+
+    const services = serviceTypes.map((serviceType) => {
+      const qualification = requirementPass(serviceType, 'PROFESSIONAL_QUALIFICATION');
+      const experience = requirementPass(serviceType, 'RELEVANT_EXPERIENCE');
+      let eligible = false;
+      const blockers: Array<{ requirementCode: string; status: CandidateRequirementStatus }> = [];
+      let usedOverride = false;
+
+      if (serviceType === ServiceType.BABY_CARE || serviceType === ServiceType.ELDERLY_CARE) {
+        eligible = qualification.passed || experience.passed;
+        usedOverride = eligible && (qualification.overridden || experience.overridden);
+        if (!eligible) {
+          blockers.push(
+            { requirementCode: 'PROFESSIONAL_QUALIFICATION', status: qualification.status },
+            { requirementCode: 'RELEVANT_EXPERIENCE', status: experience.status },
+          );
+        }
+      } else if (serviceType === ServiceType.SPECIAL_NEEDS_CARE) {
+        eligible = qualification.passed && experience.passed;
+        usedOverride = eligible && (qualification.overridden || experience.overridden);
+        if (!qualification.passed) blockers.push({ requirementCode: 'PROFESSIONAL_QUALIFICATION', status: qualification.status });
+        if (!experience.passed) blockers.push({ requirementCode: 'RELEVANT_EXPERIENCE', status: experience.status });
+      } else if (serviceType === ServiceType.HOME_CARE) {
+        eligible = experience.passed;
+        usedOverride = eligible && experience.overridden;
+        if (!experience.passed) blockers.push({ requirementCode: 'RELEVANT_EXPERIENCE', status: experience.status });
+      }
+
+      return {
+        serviceType,
+        status: eligible ? (usedOverride ? 'OVERRIDDEN' : 'ELIGIBLE') : 'BLOCKED',
+        blockers,
+      };
+    });
+
+    const usableServices = services.filter((s) => s.status === 'ELIGIBLE' || s.status === 'OVERRIDDEN');
+    if (!serviceTypes.length) {
+      blockers.push({
+        code: 'REQUESTED_SERVICES_REQUIRED',
+        message: 'At least one requested service must be selected for this candidate.',
+      });
+    } else if (!usableServices.length) {
+      blockers.push({ code: 'SERVICE_ELIGIBILITY_REQUIRED', message: 'At least one service must satisfy its service-specific requirements.' });
+    }
+    return { ready: blockers.length === 0, reviewCycleId: cycle.id, cycleNumber: cycle.cycleNumber, blockers, services };
+  }
+
+  private async syncV2ReadinessStatus(candidateId: string, reviewCycleId: string, ready: boolean) {
+    const reviewStatus = ready ? CandidateReviewStatus.READY_FOR_DECISION : CandidateReviewStatus.IN_REVIEW;
+    const candidateStatus = ready ? CandidateStatus.READY_FOR_DECISION : CandidateStatus.IN_REVIEW;
+    await this.prisma.$transaction([
+      this.prisma.candidateReviewCycle.update({ where: { id: reviewCycleId }, data: { status: reviewStatus } }),
+      this.prisma.caretakerCandidate.update({ where: { id: candidateId }, data: { status: candidateStatus, registrationReadyAt: ready ? new Date() : null } }),
+    ]);
+  }
+
   private async calculateReadiness(candidateId: string) {
     const candidate = await this.prisma.caretakerCandidate.findUnique({
       where: { id: candidateId },
@@ -980,3 +1552,4 @@ export class CaretakerRegistrationService {
     });
   }
 }
+

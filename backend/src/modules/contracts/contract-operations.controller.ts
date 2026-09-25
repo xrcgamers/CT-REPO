@@ -252,6 +252,36 @@ export class ContractOperationsController {
     );
   }
 
+  @Post(
+    'mobile/contracts/:contractId/sessions/:contractSessionId/decline-time-change',
+  )
+  @Roles(
+    Role.CARETAKER,
+  )
+  declineTimeChange(
+    @Req()
+    req: AuthenticatedRequest,
+
+    @Param('contractId')
+    contractId: string,
+
+    @Param('contractSessionId')
+    contractSessionId: string,
+
+    @Body()
+    body: {
+      reason?: string;
+    },
+  ) {
+    return this.service.declineTimeChange(
+      req.user.id,
+      req.user.role,
+      contractId,
+      contractSessionId,
+      body.reason,
+    );
+  }
+
   // ===========================================================================
   // RELIEF
   // ===========================================================================

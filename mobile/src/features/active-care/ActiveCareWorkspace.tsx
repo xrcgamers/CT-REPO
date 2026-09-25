@@ -80,9 +80,9 @@ function stageFor(
       };
     case 'COMPLETION_CONFIRMED':
       return {
-        label: 'Care completed',
+        label: 'Payment due to Caretaker',
         detail:
-          'Completion is confirmed. Follow the agreed direct payment process.',
+          'Care is complete. Pay your Caretaker directly; the booking closes after the Caretaker confirms receiving the full amount.',
         tone: 'success',
       };
     case 'COMPLETED':
@@ -352,6 +352,11 @@ export function ActiveCareWorkspace({
       'CANCELLED',
     ].includes(session.status);
 
+  const completed =
+    ['COMPLETED', 'COMPLETED_AUTO'].includes(
+      session.status,
+    );
+
   return (
     <View style={styles.workspace}>
       <View style={styles.hero}>
@@ -367,7 +372,9 @@ export function ActiveCareWorkspace({
 
         <View style={styles.flex}>
           <Text style={styles.eyebrow}>
-            ACTIVE CARE
+            {completed
+              ? 'CARE HISTORY'
+              : 'ACTIVE CARE'}
           </Text>
 
           <Text style={styles.title}>
@@ -554,8 +561,9 @@ export function ActiveCareWorkspace({
                 Care activities
               </Text>
               <Text style={styles.small}>
-                Live progress from this
-                care session
+                {completed
+                  ? 'Activities from this care session'
+                  : 'Live progress from this care session'}
               </Text>
             </View>
 
@@ -644,7 +652,9 @@ export function ActiveCareWorkspace({
       {timeline.length ? (
         <View style={styles.section}>
           <Text style={styles.sectionTitle}>
-            Live care timeline
+            {completed
+              ? 'Care timeline'
+              : 'Live care timeline'}
           </Text>
 
           <View
@@ -766,6 +776,44 @@ export function ActiveCareWorkspace({
         </View>
       ) : null}
 
+      {session.status === 'COMPLETION_CONFIRMED' ? (
+        <View style={styles.paymentCard}>
+          <Text style={styles.sectionTitle}>
+            Pay your Caretaker
+          </Text>
+          <Text style={styles.paymentAmount}>
+            {formatMoney(
+              session.billing?.expectedAmount ??
+                session.booking.pricingSnapshot?.finalAmount ??
+                0,
+              session.billing?.currency ??
+                session.booking.pricingSnapshot?.currency ??
+                'UGX',
+            )}
+          </Text>
+          <Text style={styles.body}>
+            Pay this amount directly to {caretakerName}. CareTake does not collect this client payment.
+            Once the Caretaker confirms receiving the full amount, the booking will close and their CareTake fee is handled separately.
+          </Text>
+          <Text style={styles.paymentNote}>
+            If there is a payment problem, use Safety & support instead of asking the Caretaker to confirm an amount they did not receive.
+          </Text>
+          <SecondaryButton
+            label="Safety & support"
+            onPress={onReportProblem}
+          />
+        </View>
+      ) : null}
+
+      {completed && session.paymentConfirmedAt ? (
+        <View style={styles.paymentSettledCard}>
+          <Text style={styles.sectionTitle}>Payment confirmed</Text>
+          <Text style={styles.body}>
+            The Caretaker confirmed receiving the client payment. This booking is financially closed on the client side.
+          </Text>
+        </View>
+      ) : null}
+
       {session.status ===
       'IN_PROGRESS' ? (
         <View style={styles.supportCard}>
@@ -788,6 +836,10 @@ export function ActiveCareWorkspace({
       ) : null}
     </View>
   );
+}
+
+function formatMoney(amount: number, currency = 'UGX') {
+  return `${currency} ${Math.round(amount).toLocaleString()}`;
 }
 
 function Info({
@@ -1141,6 +1193,34 @@ const styles = StyleSheet.create({
   timelineCopy: {
     flex: 1,
     paddingBottom: 15,
+  },
+
+  paymentCard: {
+    padding: 18,
+    borderRadius: theme.radius.lg,
+    backgroundColor: theme.colors.successSoft,
+    borderWidth: 1,
+    borderColor: theme.colors.success,
+  },
+
+  paymentSettledCard: {
+    padding: 18,
+    borderRadius: theme.radius.lg,
+    backgroundColor: theme.colors.surface,
+    borderWidth: 1,
+    borderColor: theme.colors.success,
+  },
+
+  paymentAmount: {
+    ...theme.typography.title,
+    color: theme.colors.text,
+    marginTop: 8,
+  },
+
+  paymentNote: {
+    ...theme.typography.caption,
+    color: theme.colors.textSecondary,
+    marginTop: 10,
   },
 
   completionCard: {

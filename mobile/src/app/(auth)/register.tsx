@@ -32,7 +32,7 @@ import {
   useAuth,
 } from '@/context/auth-context';
 
-import { mobileTheme as theme } from '@/features/mobile/ui/theme';
+import { useCaretakeTheme } from '@/hooks/use-caretake-theme';
 
 type FieldName =
   | 'firstName'
@@ -116,6 +116,8 @@ function getErrorMessage(
 }
 
 export default function RegisterScreen() {
+  const theme = useCaretakeTheme();
+  const styles = createStyles(theme);
   const {
   signIn,
 } = useAuth();
@@ -716,6 +718,8 @@ function Field({
   error,
   ...inputProps
 }: FieldProps) {
+  const theme = useCaretakeTheme();
+  const styles = createStyles(theme);
   return (
     <View
       style={
@@ -769,6 +773,8 @@ function ConsentRow({
   prefix: string;
   action: string;
 }) {
+  const theme = useCaretakeTheme();
+  const styles = createStyles(theme);
   return (
     <Pressable
       accessibilityRole="checkbox"
@@ -814,8 +820,7 @@ function ConsentRow({
   );
 }
 
-const styles =
-  StyleSheet.create({
+function createStyles(theme: ReturnType<typeof useCaretakeTheme>) { return StyleSheet.create({
     flex: {
       flex: 1,
     },
@@ -864,7 +869,7 @@ const styles =
     ...careTypography.headline,
       marginTop: 9,
       color:
-        theme.colors.surface,
+        theme.colors.text,
     },
 
     subtitle: {
@@ -911,7 +916,7 @@ const styles =
     label: {
     ...careTypography.label,
       color:
-        theme.colors.surface,
+        theme.colors.text,
     },
 
     input: {
@@ -925,7 +930,7 @@ const styles =
       backgroundColor:
         theme.colors.surface,
       color:
-        theme.colors.surface,
+        theme.colors.text,
     },
 
     inputError: {
@@ -977,7 +982,7 @@ const styles =
     checkmark: {
     ...careTypography.body,
       color:
-        theme.colors.background,
+        theme.colors.textInverse,
     },
 
     consentText: {
@@ -1015,7 +1020,7 @@ const styles =
     submitText: {
     ...careTypography.body,
       color:
-        theme.colors.background,
+        theme.colors.textInverse,
     },
 
     signInRow: {
@@ -1038,4 +1043,4 @@ const styles =
       color:
         theme.colors.primary,
     },
-  });
+  }); }

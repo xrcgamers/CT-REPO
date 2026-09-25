@@ -1,25 +1,52 @@
-import { ApiError } from '@/lib/api';
 import {
   clearSession,
   loadSession,
   saveSession,
 } from '@/lib/auth-storage';
 
-import type { MobileSession } from '@/types/auth';
+import type {
+  MobileSession,
+} from '@/types/auth';
 
 const API_BASE_URL =
   process.env.EXPO_PUBLIC_API_BASE_URL;
 
-/**
- * Only one refresh may run at a time.
- *
- * This is important because polling screens may all receive
- * a 401 at the same moment.
- */
-let refreshPromise: Promise<MobileSession | null> | null = null;
+type RefreshResponse = {
+  success: true;
+  data: {
+    accessToken: string;
+    refreshToken: string;
+    tokenType?: string;
+    expiresIn?: number;
+  };
+};
 
-async function parseResponse(response: Response) {
-  const text = await response.text();
+let refreshPromise:
+  Promise<MobileSession | null> | null =
+  null;
+
+export class AuthenticatedRequestError extends Error {
+  status: number;
+  details?: unknown;
+
+  constructor(
+    message: string,
+    status: number,
+    details?: unknown,
+  ) {
+    super(message);
+    this.name =
+      'AuthenticatedRequestError';
+    this.status = status;
+    this.details = details;
+  }
+}
+
+async function parseResponse(
+  response: Response,
+): Promise<any> {
+  const text =
+    await response.text();
 
   if (!text) {
     return null;
@@ -28,18 +55,23 @@ async function parseResponse(response: Response) {
   try {
     return JSON.parse(text);
   } catch {
-    return null;
+    return {
+      message: text,
+    };
   }
 }
 
-function extractMessage(
+function errorMessage(
   body: any,
-  fallback: string,
+  status: number,
 ) {
-  const raw = body?.message;
+  const raw =
+    body?.message?.message ??
+    body?.message ??
+    body?.error;
 
   if (Array.isArray(raw)) {
-    return raw[0] || fallback;
+    return raw.join(', ');
   }
 
   if (
@@ -49,260 +81,270 @@ function extractMessage(
     return raw;
   }
 
-  return fallback;
+  if (status === 401) {
+    return 'Your session has expired. Please sign in again.';
+  }
+
+  if (status === 403) {
+    return 'You do not have permission to do that.';
+  }
+
+  return `Request failed with ${status}`;
 }
 
-async function performRefresh(): Promise<MobileSession | null> {
-  const current =
-    await loadSession();
+function buildHeaders(
+  init: RequestInit,
+  accessToken?: string,
+) {
+  const headers =
+    new Headers(init.headers);
+
+  if (!headers.has('Accept')) {
+    headers.set(
+      'Accept',
+      'application/json',
+    );
+  }
 
   if (
-    !current?.refreshToken ||
-    !API_BASE_URL
+    init.body &&
+    !headers.has('Content-Type')
   ) {
-    await clearSession();
-    return null;
+    headers.set(
+      'Content-Type',
+      'application/json',
+    );
   }
 
-  try {
-    const response =
-      await fetch(
-        `${API_BASE_URL}/auth/refresh`,
-        {
-          method: 'POST',
-
-          headers: {
-            Accept: 'application/json',
-            'Content-Type':
-              'application/json',
-          },
-
-          body: JSON.stringify({
-            refreshToken:
-              current.refreshToken,
-          }),
-        },
-      );
-
-    const body =
-      await parseResponse(response);
-
-    if (!response.ok) {
-      await clearSession();
-      return null;
-    }
-
-    const data =
-      body?.data;
-
-    if (
-      !data?.accessToken ||
-      !data?.refreshToken ||
-      typeof data?.expiresIn !==
-        'number'
-    ) {
-      await clearSession();
-      return null;
-    }
-
-    const next: MobileSession = {
-      ...current,
-
-      accessToken:
-        data.accessToken,
-
-      refreshToken:
-        data.refreshToken,
-
-      tokenType:
-        data.tokenType ??
-        current.tokenType,
-
-      expiresAt:
-        Date.now() +
-        data.expiresIn * 1000,
-    };
-
-    await saveSession(next);
-
-    return next;
-  } catch {
-    /*
-     * A network failure is not the same as an invalid
-     * refresh token.
-     *
-     * Keep the session so temporary connectivity issues
-     * don't force the user to log in again.
-     */
-    return null;
+  if (accessToken) {
+    headers.set(
+      'Authorization',
+      `Bearer ${accessToken}`,
+    );
   }
+
+  return headers;
 }
 
-async function refreshAccessToken() {
-  if (!refreshPromise) {
-    refreshPromise =
-      performRefresh().finally(() => {
-        refreshPromise = null;
-      });
-  }
-
-  return refreshPromise;
-}
-
-async function execute(
+async function send(
   path: string,
-  accessToken: string,
   init: RequestInit,
+  accessToken?: string,
 ) {
   if (!API_BASE_URL) {
-    throw new ApiError(
+    throw new AuthenticatedRequestError(
       'The mobile API URL is not configured.',
       0,
     );
   }
 
-  return fetch(
-    `${API_BASE_URL}${path}`,
-    {
-      ...init,
-
-      headers: {
-        Accept:
-          'application/json',
-
-        ...(init.body
-          ? {
-              'Content-Type':
-                'application/json',
-            }
-          : {}),
-
-        ...(init.headers ?? {}),
-
-        Authorization:
-          `Bearer ${accessToken}`,
+  try {
+    return await fetch(
+      `${API_BASE_URL}${path}`,
+      {
+        ...init,
+        headers:
+          buildHeaders(
+            init,
+            accessToken,
+          ),
       },
-    },
-  );
+    );
+  } catch {
+    throw new AuthenticatedRequestError(
+      'Could not reach CareTake. Check your internet connection and try again.',
+      0,
+    );
+  }
 }
 
-/**
- * Authenticated CareTake mobile request.
- *
- * - Always uses the latest stored access token.
- * - Refreshes automatically after a 401.
- * - Only one refresh request may run concurrently.
- * - Retries the original API call once.
- * - Throws after a second 401.
- *
- * The existing accessToken argument used by API helper
- * functions can remain for now, but should NOT be used.
- */
+async function rotateSession():
+  Promise<MobileSession | null> {
+  if (refreshPromise) {
+    return refreshPromise;
+  }
+
+  refreshPromise =
+    (async () => {
+      const session =
+        await loadSession();
+
+      if (!session?.refreshToken) {
+        await clearSession();
+        return null;
+      }
+
+      if (!API_BASE_URL) {
+        return null;
+      }
+
+      try {
+        const response =
+          await fetch(
+            `${API_BASE_URL}/auth/refresh`,
+            {
+              method: 'POST',
+              headers: {
+                Accept:
+                  'application/json',
+                'Content-Type':
+                  'application/json',
+              },
+              body:
+                JSON.stringify({
+                  refreshToken:
+                    session.refreshToken,
+                }),
+            },
+          );
+
+        const body =
+          (await parseResponse(
+            response,
+          )) as RefreshResponse | null;
+
+        if (
+          !response.ok ||
+          !body?.success ||
+          !body.data?.accessToken ||
+          !body.data?.refreshToken
+        ) {
+          await clearSession();
+          return null;
+        }
+
+        const expiresIn =
+          typeof body.data.expiresIn ===
+          'number'
+            ? body.data.expiresIn
+            : 900;
+
+        const next: MobileSession = {
+          ...session,
+          accessToken:
+            body.data.accessToken,
+          refreshToken:
+            body.data.refreshToken,
+          tokenType:
+            body.data.tokenType ??
+            session.tokenType,
+          expiresAt:
+            Date.now() +
+            expiresIn * 1000,
+        };
+
+        await saveSession(next);
+
+        return next;
+      } catch {
+        /*
+         * A network error during refresh is not proof the
+         * refresh token is invalid. Keep the stored session
+         * so the user can retry when connectivity returns.
+         */
+        return null;
+      } finally {
+        refreshPromise = null;
+      }
+    })();
+
+  return refreshPromise;
+}
+
 export async function authenticatedRequest<T>(
   path: string,
   init: RequestInit = {},
 ): Promise<T> {
-  let current =
+  let session =
     await loadSession();
 
-  if (!current?.accessToken) {
-    throw new ApiError(
+  if (!session?.accessToken) {
+    throw new AuthenticatedRequestError(
       'Your session has expired. Please sign in again.',
       401,
     );
   }
 
-  let response: Response;
-
-  try {
-    response =
-      await execute(
-        path,
-        current.accessToken,
-        init,
-      );
-  } catch {
-    throw new ApiError(
-      'Could not reach CareTake. Check your connection and try again.',
-      0,
-    );
-  }
-
   /*
-   * Normal success or non-auth error.
+   * Proactively rotate a token that is already expired or
+   * within 30 seconds of expiry. This avoids unnecessary 401s
+   * on foreground resume.
    */
-  if (response.status !== 401) {
-    const body =
-      await parseResponse(response);
+  if (
+    session.expiresAt <=
+    Date.now() + 30_000
+  ) {
+    const refreshed =
+      await rotateSession();
 
-    if (!response.ok) {
-      throw new ApiError(
-        extractMessage(
-          body,
-          'The request could not be completed.',
-        ),
-        response.status,
-        body,
-      );
+    if (refreshed) {
+      session = refreshed;
     }
-
-    return body as T;
   }
 
+  let response =
+    await send(
+      path,
+      init,
+      session.accessToken,
+    );
+
   /*
-   * Access token rejected.
+   * The server remains authoritative. If the access token
+   * expires between the local expiry check and the request,
+   * rotate exactly once then replay the original request.
    *
-   * One shared refresh operation will service every
-   * request that failed at approximately the same time.
+   * Multiple concurrent 401s share refreshPromise, preventing
+   * refresh-token rotation races.
    */
-  current =
-    await refreshAccessToken();
+  if (
+    response.status === 401 &&
+    path !== '/auth/refresh'
+  ) {
+    const refreshed =
+      await rotateSession();
 
-  if (!current?.accessToken) {
-    throw new ApiError(
-      'Your session has expired. Please sign in again.',
-      401,
-    );
+    if (refreshed?.accessToken) {
+      response =
+        await send(
+          path,
+          init,
+          refreshed.accessToken,
+        );
+    } else {
+      const existing =
+        await loadSession();
+
+      if (!existing) {
+        throw new AuthenticatedRequestError(
+          'Your session has expired. Please sign in again.',
+          401,
+        );
+      }
+    }
   }
 
-  /*
-   * Retry exactly once with the new token.
-   */
-  try {
-    response =
-      await execute(
-        path,
-        current.accessToken,
-        init,
-      );
-  } catch {
-    throw new ApiError(
-      'Could not reach CareTake. Check your connection and try again.',
-      0,
-    );
-  }
-
-  const retryBody =
+  const body =
     await parseResponse(response);
 
   if (!response.ok) {
-    if (
-      response.status === 401
-    ) {
+    /*
+     * A second 401 after a successful rotation means the
+     * authenticated session is no longer usable.
+     */
+    if (response.status === 401) {
       await clearSession();
     }
 
-    throw new ApiError(
-      extractMessage(
-        retryBody,
-        response.status === 401
-          ? 'Your session has expired. Please sign in again.'
-          : 'The request could not be completed.',
+    throw new AuthenticatedRequestError(
+      errorMessage(
+        body,
+        response.status,
       ),
       response.status,
-      retryBody,
+      body,
     );
   }
 
-  return retryBody as T;
+  return body as T;
 }

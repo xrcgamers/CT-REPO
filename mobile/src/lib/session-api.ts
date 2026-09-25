@@ -124,7 +124,12 @@ export interface MobileSession {
   events: MobileSessionEvent[];
   billing?: {
     currency: string;
+    requestedMinutes: number | null;
     workedMinutes: number | null;
+    estimatedAmount: number;
+    estimatedCareAmount: number;
+    actualCareAmount: number;
+    clientTransportAmount: number;
     expectedAmount: number;
   } | null;
 

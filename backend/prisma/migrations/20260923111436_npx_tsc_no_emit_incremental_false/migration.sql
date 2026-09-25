@@ -1,0 +1,2 @@
+-- RenameIndex
+ALTER INDEX "candidate_requirement_assessments_cycle_requirement_service_key" RENAME TO "candidate_requirement_assessments_reviewCycleId_requirement_key";

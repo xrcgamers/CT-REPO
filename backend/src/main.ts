@@ -66,6 +66,9 @@ async function bootstrap() {
 
   const app = await NestFactory.create(AppModule, {
     bufferLogs: true,
+    // Required by provider webhook signature verification.
+    // Nest keeps req.rawBody while continuing to parse JSON normally.
+    rawBody: true,
   });
 
   const configService = app.get(ConfigService);

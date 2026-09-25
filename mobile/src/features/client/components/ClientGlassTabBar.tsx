@@ -6,7 +6,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { mobileTheme as theme } from '@/design';
+import { useCaretakeTheme } from '@/hooks/use-caretake-theme';
 import { AppSymbol } from '../ui/AppSymbol';
 
 const ITEMS = {
@@ -21,6 +21,8 @@ export function ClientGlassTabBar({
   navigation,
 }: any) {
   const insets = useSafeAreaInsets();
+  const theme = useCaretakeTheme();
+  const styles = createStyles(theme);
   const route = state.routes[state.index];
   const current = String(route?.name ?? '');
   const params = route?.params ?? {};
@@ -107,7 +109,7 @@ export function ClientGlassTabBar({
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(theme: ReturnType<typeof useCaretakeTheme>) { return StyleSheet.create({
   safeArea: {
     backgroundColor: theme.colors.surface,
     borderTopWidth: StyleSheet.hairlineWidth,
@@ -158,4 +160,4 @@ const styles = StyleSheet.create({
     ...theme.typography.status,
     color: theme.colors.primary,
   },
-});
+}); }

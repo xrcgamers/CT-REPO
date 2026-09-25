@@ -45,6 +45,9 @@ export class CreateContractRequestDto {
   @IsOptional() @IsBoolean()
   sameCaretakerPreferred?: boolean;
 
+  @IsOptional() @IsString()
+  preferredCaretakerId?: string;
+
   @IsOptional() @IsString() @MaxLength(2000)
   notes?: string;
 }

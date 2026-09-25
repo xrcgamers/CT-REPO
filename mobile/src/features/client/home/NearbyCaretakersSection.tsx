@@ -1,3 +1,4 @@
+import { useCaretakeTheme } from '@/hooks/use-caretake-theme';
 import * as Location from 'expo-location';
 import {
   useEffect,
@@ -19,9 +20,6 @@ import {
 import {
   useAuth,
 } from '@/context/auth-context';
-import {
-  mobileTheme as theme,
-} from '@/design';
 import {
   listNearbyCaretakers,
 } from '@/lib/booking-api';
@@ -70,6 +68,8 @@ export function NearbyCaretakersSection({
     caretaker: NearbyCaretaker,
   ): void;
 }) {
+  const theme = useCaretakeTheme();
+  const styles = createStyles(theme);
   const { session } = useAuth();
 
   const [
@@ -460,8 +460,7 @@ export function NearbyCaretakersSection({
   );
 }
 
-const styles =
-  StyleSheet.create({
+function createStyles(theme: ReturnType<typeof useCaretakeTheme>) { return StyleSheet.create({
     wrapper: {
       gap: 12,
     },
@@ -611,4 +610,4 @@ const styles =
       ...theme.typography.secondary,
       color: theme.colors.danger,
     },
-  });
+  }); }

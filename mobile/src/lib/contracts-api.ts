@@ -45,6 +45,7 @@ export interface CreateContractRequestInput {
   activityNames: string[];
   scheduleDays: ContractScheduleDayInput[];
   sameCaretakerPreferred: boolean;
+  preferredCaretakerId?: string;
   notes?: string;
 }
 
@@ -96,7 +97,17 @@ export interface ClientContractSession {
   cancellationLockedReason?: string | null;
   proposedStartAt?: string | null;
   proposedEndAt?: string | null;
+  timeChangeRequestedAt?: string | null;
+  timeChangeAcceptedAt?: string | null;
+  timeChangeRejectedAt?: string | null;
+  timeChangeRejectionReason?: string | null;
   assignedCaretaker?: ContractCaretaker | null;
+  reliefRequestedAt?: string | null;
+  reliefApprovedAt?: string | null;
+  reliefRequestReason?: string | null;
+  proposedReliefCaretakerId?: string | null;
+  proposedReliefCaretaker?: ContractCaretaker | null;
+  isReliefCaretaker?: boolean;
 
   booking?: {
     id: string;
@@ -424,4 +435,72 @@ export function approveClientContractRelief(
       method: 'POST',
     },
   );
+}
+
+export async function cancelClientContractSessions(
+  contractId: string,
+  contractSessionIds: string[],
+  reason: string,
+) {
+  const ids = [
+    ...new Set(
+      contractSessionIds.filter(
+        Boolean,
+      ),
+    ),
+  ];
+
+  if (!ids.length) {
+    throw new Error(
+      'Select at least one care session.',
+    );
+  }
+
+  const results = [];
+
+  for (
+    const contractSessionId
+    of ids
+  ) {
+    results.push(
+      await cancelClientContractSession(
+        contractId,
+        contractSessionId,
+        reason,
+      ),
+    );
+  }
+
+  return results;
+}
+
+export async function requestClientContractTimeChanges(
+  contractId: string,
+  changes: Array<{
+    contractSessionId: string;
+    requestedStartAt: string;
+  }>,
+) {
+  if (!changes.length) {
+    throw new Error(
+      'Select at least one care session.',
+    );
+  }
+
+  const results = [];
+
+  for (
+    const change
+    of changes
+  ) {
+    results.push(
+      await requestClientContractTimeChange(
+        contractId,
+        change.contractSessionId,
+        change.requestedStartAt,
+      ),
+    );
+  }
+
+  return results;
 }

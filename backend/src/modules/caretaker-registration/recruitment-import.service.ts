@@ -387,17 +387,18 @@ const actualHeaders = this.expectedHeaders.map(
               importBatchId: batch.id,
               importRowId: row.id,
               duplicateReviewStatus: DuplicateReviewStatus.CLEAR,
-              status: CandidateStatus.ENTERED,
+              // Candidate v2 cutoff: imported candidates enter DRAFT and
+              // requested services are not treated as approved eligibility.
+              status: CandidateStatus.DRAFT,
               createdById: staffUserId,
             },
           });
 
           if (serviceTypes.length > 0) {
-            await tx.candidateServiceEligibility.createMany({
+            await tx.candidateRequestedService.createMany({
               data: serviceTypes.map((serviceType) => ({
                 candidateId: created.id,
                 serviceType,
-                approvedById: staffUserId,
               })),
             });
           }

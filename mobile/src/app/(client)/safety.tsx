@@ -1,3 +1,4 @@
+import { useCaretakeTheme } from '@/hooks/use-caretake-theme';
 import {
   useCallback,
   useState,
@@ -15,9 +16,6 @@ import {
   useFocusEffect,
 } from 'expo-router';
 
-import {
-  mobileTheme as theme,
-} from '@/design';
 import {
   listMyComplaints,
   listMyIncidents,
@@ -82,6 +80,8 @@ function normalizeIncident(
 }
 
 export default function SafetyScreen() {
+  const theme = useCaretakeTheme();
+  const styles = createStyles(theme);
   const [items, setItems] =
     useState<Item[]>([]);
   const [loading, setLoading] =
@@ -304,8 +304,7 @@ export default function SafetyScreen() {
   );
 }
 
-const styles =
-  StyleSheet.create({
+function createStyles(theme: ReturnType<typeof useCaretakeTheme>) { return StyleSheet.create({
     screen: {
       flex: 1,
       backgroundColor:
@@ -487,4 +486,4 @@ const styles =
       ...theme.typography.body,
       color: theme.colors.danger,
     },
-  });
+  }); }

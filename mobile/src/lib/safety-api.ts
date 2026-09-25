@@ -110,3 +110,35 @@ export async function listMyIncidents() {
     data: IncidentSummary[];
   }>('/mobile/incidents/mine');
 }
+
+
+export interface SessionFeedbackSummary {
+  id: string;
+  sessionId: string;
+  rating: number;
+  comment?: string | null;
+  editableUntil?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export async function submitSessionFeedback(
+  sessionId: string,
+  input: { rating: number; comment?: string },
+) {
+  return authenticatedRequest<{
+    success: true;
+    message: string;
+    data: SessionFeedbackSummary;
+  }>(`/mobile/sessions/${sessionId}/feedback`, {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export async function listMyFeedback() {
+  return authenticatedRequest<{
+    success: true;
+    data: SessionFeedbackSummary[];
+  }>('/mobile/feedback/mine');
+}

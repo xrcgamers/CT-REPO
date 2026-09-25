@@ -97,3 +97,36 @@ export async function activateCaretaker(
 
   return body as ActivationResponse;
 }
+
+export async function startPasswordRecovery(identifier: string): Promise<{ recoveryId: string }> {
+  const response = await fetch(`${API_BASE_URL}/auth/password-recovery/start`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ identifier: identifier.trim() }),
+  });
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(body?.message ?? 'Could not start password recovery.');
+  return body;
+}
+
+export async function verifyPasswordRecovery(recoveryId: string, code: string): Promise<{ resetToken: string }> {
+  const response = await fetch(`${API_BASE_URL}/auth/password-recovery/verify`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ recoveryId, code: code.trim() }),
+  });
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(body?.message ?? 'Could not verify recovery code.');
+  return body;
+}
+
+export async function resetPassword(resetToken: string, newPassword: string): Promise<{ message: string }> {
+  const response = await fetch(`${API_BASE_URL}/auth/password-recovery/reset`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ resetToken, newPassword }),
+  });
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(body?.message ?? 'Could not reset password.');
+  return body;
+}

@@ -16,9 +16,7 @@ import {
 import {
   CaretakeLogo,
 } from '@/components/caretake-logo';
-import {
-  mobileTheme as theme,
-} from '@/design';
+import { useCaretakeTheme } from '@/hooks/use-caretake-theme';
 
 export const authColors = {
   bg: '#FAF9FF',
@@ -40,6 +38,9 @@ export function AuthShell({
   title: string;
   subtitle: string;
 }>) {
+  const theme = useCaretakeTheme();
+  const colors = { bg: theme.colors.background, surface: theme.colors.surface, text: theme.colors.text, muted: theme.colors.textSecondary, violet: theme.colors.primary, violetSoft: theme.colors.primarySoft, border: theme.colors.border, error: theme.colors.danger, success: theme.colors.success };
+  const styles = createStyles(theme, colors);
   return (
     <SafeAreaView style={styles.safe}>
       <KeyboardAvoidingView
@@ -86,7 +87,7 @@ export function AuthShell({
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(theme: ReturnType<typeof useCaretakeTheme>, authColors: { bg:string; surface:string; text:string; muted:string; violet:string; violetSoft:string; border:string; error:string; success:string }) { return StyleSheet.create({
   safe: {
     flex: 1,
     backgroundColor:
@@ -143,4 +144,4 @@ const styles = StyleSheet.create({
     gap:
       theme.spacing.md,
   },
-});
+}); }

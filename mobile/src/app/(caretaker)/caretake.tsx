@@ -1,3 +1,7 @@
+import {
+  KeepOriginalScheduleSheet,
+} from '@/features/contracts/schedule/KeepOriginalScheduleSheet';
+
 import { typography as careTypography } from '@/design/typography';
 import {
   useCallback,
@@ -41,7 +45,10 @@ import {
 } from '@/lib/caretaker-api';
 
 import {
+  acceptContractTimeChange,
+  declineContractTimeChange,
   listCaretakerContracts,
+  type CaretakerContractSession,
   type CaretakerContractSummary,
 } from '@/lib/caretaker-contracts-api';
 
@@ -53,13 +60,15 @@ import {
   getUserErrorMessage,
 } from '@/lib/user-error';
 
-import {
-  LocationReadinessCard,
-} from '@/features/caretaker/components/LocationReadinessCard';
 
-import {
-  AvailabilityCard,
-} from '@/features/caretaker/components/AvailabilityCard';
+
+type PendingTimeChange = {
+  contract:
+    CaretakerContractSummary;
+
+  session:
+    CaretakerContractSession;
+};
 
 export default function CareTakerHome() {
   const { session } = useAuth();
@@ -79,6 +88,14 @@ export default function CareTakerHome() {
 
   const [loading, setLoading] =
     useState(true);
+
+  const [
+    declineTimeChangeTarget,
+    setDeclineTimeChangeTarget,
+  ] =
+    useState<
+      PendingTimeChange | null
+    >(null);
 
   const [error, setError] =
     useState<string | null>(null);
@@ -299,207 +316,383 @@ export default function CareTakerHome() {
   }
 
   const activeAssignments =
-  assignments.filter(
-    (item) =>
-      item.status === 'ACTIVE',
-  );
+    assignments.filter(
+      (item) => item.status === 'ACTIVE',
+    );
 
-const pendingContracts =
-  contracts.filter(
-    (contract) =>
-      contract.bucket ===
-      'NEEDS_RESPONSE',
-  );
+  const pendingContracts =
+    contracts.filter(
+      (contract) =>
+        contract.bucket === 'NEEDS_RESPONSE',
+    );
 
-const activeContracts =
-  contracts.filter(
-    (contract) =>
-      contract.bucket ===
-      'ACTIVE',
-  );
+  const pendingContractCount =
+    pendingContracts.length;
 
-const pendingContractCount =
-  pendingContracts.length;
+  const pendingTimeChanges:
+    PendingTimeChange[] =
+    contracts.flatMap(
+      contract =>
+        contract.sessions
+          .filter(
+            item =>
+              item.status ===
+                'TIME_CHANGE_REQUESTED' &&
+              Boolean(
+                item.proposedStartAt,
+              ),
+          )
+          .map(
+            item => ({
+              contract,
+              session:
+                item,
+            }),
+          ),
+    );
 
-const activeContractCount =
-  activeContracts.length;
+  function removeResolvedTimeChange(
+    contractId: string,
+    sessionId: string,
+  ) {
+    setContracts(
+      current =>
+        current.map(
+          contract =>
+            contract.id ===
+            contractId
+              ? {
+                  ...contract,
+
+                  sessions:
+                    contract.sessions.map(
+                      session =>
+                        session.id ===
+                        sessionId
+                          ? {
+                              ...session,
+
+                              status:
+                                'CONFIRMED',
+
+                              proposedStartAt:
+                                null,
+
+                              proposedEndAt:
+                                null,
+
+                              requestedStartAt:
+                                null,
+                            }
+                          : session,
+                    ),
+                }
+              : contract,
+        ),
+    );
+  }
+
+  async function acceptTimeChangeRequest(
+    item:
+      PendingTimeChange,
+  ) {
+    if (busyAttemptId) {
+      return;
+    }
+
+    const busyId =
+      `time:${item.session.id}`;
+
+    try {
+      setBusyAttemptId(
+        busyId,
+      );
+
+      setError(
+        null,
+      );
+
+      setMessage(
+        null,
+      );
+
+      await acceptContractTimeChange(
+        item.contract.id,
+        item.session.id,
+      );
+
+      removeResolvedTimeChange(
+        item.contract.id,
+        item.session.id,
+      );
+
+      setMessage(
+        'Schedule change accepted.',
+      );
+
+      await loadOffers(
+        false,
+      );
+    } catch (e: unknown) {
+      setError(
+        getUserErrorMessage(
+          e,
+          'We could not accept this schedule change.',
+        ),
+      );
+
+      await loadOffers(
+        false,
+      );
+    } finally {
+      setBusyAttemptId(
+        null,
+      );
+    }
+  }
+
+  function declineTimeChangeRequest(
+    item:
+      PendingTimeChange,
+  ) {
+    if (busyAttemptId) {
+      return;
+    }
+
+    setDeclineTimeChangeTarget(
+      item,
+    );
+  }
+
+  async function submitTimeChangeDecline(
+    reason: string,
+  ) {
+    const item =
+      declineTimeChangeTarget;
+
+    if (
+      !item ||
+      busyAttemptId
+    ) {
+      return;
+    }
+
+    const busyId =
+      `time:${item.session.id}`;
+
+    try {
+      setBusyAttemptId(
+        busyId,
+      );
+
+      setError(
+        null,
+      );
+
+      setMessage(
+        null,
+      );
+
+      await declineContractTimeChange(
+        item.contract.id,
+        item.session.id,
+        reason,
+      );
+
+      removeResolvedTimeChange(
+        item.contract.id,
+        item.session.id,
+      );
+
+      setDeclineTimeChangeTarget(
+        null,
+      );
+
+      setMessage(
+        'Original schedule kept. Your reason was sent to the client.',
+      );
+
+      await loadOffers(
+        false,
+      );
+    } catch (e: unknown) {
+      setError(
+        getUserErrorMessage(
+          e,
+          'We could not send your schedule response.',
+        ),
+      );
+    } finally {
+      setBusyAttemptId(
+        null,
+      );
+    }
+  }
 
   return (
-    <SafeAreaView
-      style={styles.safe}
-      edges={['top']}
-    >
+    <SafeAreaView style={styles.safe} edges={['top']}>
       <ScrollView
-        showsVerticalScrollIndicator={
-          false
-        }
-        contentContainerStyle={
-          styles.content
-        }
+        showsVerticalScrollIndicator={false}
+        contentContainerStyle={styles.content}
       >
-        {/* HEADER */}
-
         <View style={styles.header}>
-          <View
-            style={styles.headerCopy}
-          >
-            <Text
-              style={styles.greeting}
-            >
+          <View style={styles.headerCopy}>
+            <Text style={styles.greeting}>Care</Text>
+            <Text style={styles.subhead}>
               {firstName
-                ? `Good day, ${firstName}`
-                : 'Good day'}
-            </Text>
-
-            <Text
-              style={styles.subhead}
-            >
-              Care requests, today’s work and availability
+                ? `${firstName}, respond to requests and continue active care.`
+                : 'Respond to requests and continue active care.'}
             </Text>
           </View>
-
           <CaretakeLogo size={52} />
         </View>
 
-        {/* AVAILABILITY */}
-
-        <AvailabilityCard />
-
-        {/* LOCATION READINESS */}
-
-        <LocationReadinessCard />
-
-        {/* NEW CARE REQUESTS */}
-
-        <View
-          style={styles.sectionHeader}
-        >
-          <View>
-            <Text
-              style={
-                styles.sectionEyebrow
-              }
-            >
-              CARE REQUESTS
-            </Text>
-
-            <Text
-              style={
-                styles.sectionTitle
-              }
-            >
-              New requests
-            </Text>
-          </View>
-
-          {offers.length > 0 ? (
-            <View
-              style={styles.countPill}
-            >
-              <Text
-                style={
-                  styles.countText
-                }
-              >
-                {offers.length}
-              </Text>
-            </View>
-          ) : null}
-        </View>
-
         {loading ? (
-          <View
-            style={styles.loadingBox}
-          >
-            <ActivityIndicator
-              color={
-                theme.colors.primary
-              }
-            />
-
-            <Text
-              style={
-                styles.loadingText
-              }
-            >
-              Checking for care
-              requests…
-            </Text>
+          <View style={styles.loadingBox}>
+            <ActivityIndicator color={theme.colors.primary} />
+            <Text style={styles.loadingText}>Checking care…</Text>
           </View>
         ) : null}
 
         {error ? (
-          <View
-            style={styles.errorBox}
-          >
-            <Text
-              style={styles.errorText}
-            >
-              {error}
-            </Text>
-
-            <Pressable
-              onPress={() =>
-                void loadOffers(true)
-              }
-            >
-              <Text
-                style={styles.retry}
-              >
-                Try again
-              </Text>
+          <View style={styles.errorBox}>
+            <Text style={styles.errorText}>{error}</Text>
+            <Pressable onPress={() => void loadOffers(true)}>
+              <Text style={styles.retry}>Try again</Text>
             </Pressable>
           </View>
         ) : null}
 
         {message ? (
-          <View
-            style={styles.successBox}
-          >
-            <Text
-              style={
-                styles.successText
-              }
-            >
-              {message}
-            </Text>
+          <View style={styles.successBox}>
+            <Text style={styles.successText}>{message}</Text>
           </View>
         ) : null}
 
-        {!loading &&
-        !error &&
-        offers.length === 0 ? (
-          <View
-            style={styles.emptyCard}
-          >
-            <View
-              style={styles.emptyIcon}
-            >
-              <Text
-                style={
-                  styles.emptyIconText
-                }
-              >
-                ✓
-              </Text>
+        {pendingTimeChanges.length > 0 ? (
+          <>
+            <View style={styles.sectionHeader}>
+              <View>
+                <Text style={styles.sectionEyebrow}>
+                  SCHEDULE CHANGES
+                </Text>
+
+                <Text style={styles.sectionTitle}>
+                  {pendingTimeChanges.length === 1
+                    ? '1 request needs your response'
+                    : `${pendingTimeChanges.length} requests need your response`}
+                </Text>
+              </View>
+
+              <View style={styles.countPill}>
+                <Text style={styles.countText}>
+                  {pendingTimeChanges.length}
+                </Text>
+              </View>
             </View>
 
-            <Text
-              style={
-                styles.emptyTitle
-              }
-            >
-              No new requests
-            </Text>
+            {pendingTimeChanges.map(
+              item => {
+                const busyId =
+                  `time:${item.session.id}`;
 
-            <Text
-              style={
-                styles.emptyBody
-              }
+                const isBusy =
+                  busyAttemptId ===
+                  busyId;
+
+                return (
+                  <TimeChangeCard
+                    key={
+                      item.session.id
+                    }
+                    item={
+                      item
+                    }
+                    busy={
+                      isBusy
+                    }
+                    disabled={
+                      Boolean(
+                        busyAttemptId,
+                      )
+                    }
+                    onAccept={() =>
+                      void acceptTimeChangeRequest(
+                        item,
+                      )
+                    }
+                    onDecline={() =>
+                      void declineTimeChangeRequest(
+                        item,
+                      )
+                    }
+                    onOpen={() =>
+                      router.push({
+                        pathname:
+                          '/(caretaker)/care-contracts/[contractId]/sessions/[sessionId]',
+
+                        params: {
+                          contractId:
+                            item.contract.id,
+
+                          sessionId:
+                            item.session.id,
+                        },
+                      } as any)
+                    }
+                  />
+                );
+              },
+            )}
+          </>
+        ) : null}
+
+        {activeAssignments.length > 0 ? (
+          <View style={styles.todayCard}>
+            <View style={styles.todayIcon}>
+              <Text style={styles.todayIconText}>C</Text>
+            </View>
+            <View style={styles.todayCopy}>
+              <Text style={styles.todayTitle}>Care in progress</Text>
+              <Text style={styles.todayBody}>Continue the current care workflow.</Text>
+            </View>
+            <Pressable
+              onPress={() => {
+                const assignment = activeAssignments[0];
+                const sessionId = assignment.booking.session?.id;
+                if (sessionId) {
+                  router.push({
+                    pathname: '/(caretaker)/active',
+                    params: { sessionId },
+                  });
+                  return;
+                }
+                router.push('/(caretaker)/schedule');
+              }}
             >
-              New care requests offered
-              to you will appear here
-              automatically.
+              <Text style={styles.openCareText}>Continue care</Text>
+            </Pressable>
+          </View>
+        ) : null}
+
+        <View style={styles.sectionHeader}>
+          <View>
+            <Text style={styles.sectionEyebrow}>CARE REQUESTS</Text>
+            <Text style={styles.sectionTitle}>New requests</Text>
+          </View>
+          <View style={styles.countPill}>
+            <Text style={styles.countText}>{offers.length}</Text>
+          </View>
+        </View>
+
+        {!loading && offers.length === 0 ? (
+          <View style={styles.emptyCard}>
+            <View style={styles.emptyIcon}>
+              <Text style={styles.emptyIconText}>✓</Text>
+            </View>
+            <Text style={styles.emptyTitle}>No care needs your attention right now</Text>
+            <Text style={styles.emptyBody}>
+              New care requests and schedule changes that need your response will appear here.
             </Text>
           </View>
         ) : null}
@@ -508,370 +701,315 @@ const activeContractCount =
           <OfferCard
             key={offer.id}
             offer={offer}
-            busy={
-              busyAttemptId ===
-              offer.id
-            }
-            disabled={
-              busyAttemptId !==
-                null &&
-              busyAttemptId !==
-                offer.id
-            }
-            onAccept={() =>
-              void accept(offer)
-            }
-            onDecline={() =>
-              void decline(offer)
-            }
+            busy={busyAttemptId === offer.id}
+            disabled={Boolean(busyAttemptId)}
+            onAccept={() => void accept(offer)}
+            onDecline={() => void decline(offer)}
           />
         ))}
 
-        {/* YOUR WORK */}
-
-        <View
-          style={styles.sectionHeader}
-        >
-          <View>
-            <Text
-              style={
-                styles.sectionEyebrow
-              }
+        {pendingContractCount > 0 ? (
+          <View style={styles.sectionHeader}>
+            <View>
+              <Text style={styles.sectionEyebrow}>CARE CONTRACTS</Text>
+              <Text style={styles.sectionTitle}>
+                {pendingContractCount === 1
+                  ? '1 contract needs your response'
+                  : `${pendingContractCount} contracts need your response`}
+              </Text>
+            </View>
+            <Pressable
+              style={styles.scheduleButton}
+              onPress={() => router.push('/(caretaker)/care-contracts')}
             >
-              YOUR WORK
-            </Text>
-
-            <Text
-              style={
-                styles.sectionTitle
-              }
-            >
-              Upcoming care
-            </Text>
+              <Text style={styles.scheduleButtonText}>Review</Text>
+            </Pressable>
           </View>
+        ) : null}
+      </ScrollView>
 
-          <Pressable
-            onPress={() =>
-              router.push(
-                '/(caretaker)/schedule',
-              )
-            }
+      <KeepOriginalScheduleSheet
+        visible={
+          Boolean(
+            declineTimeChangeTarget,
+          )
+        }
+        busy={
+          Boolean(
+            busyAttemptId,
+          )
+        }
+        onClose={() =>
+          setDeclineTimeChangeTarget(
+            null,
+          )
+        }
+        onSubmit={reason =>
+          void submitTimeChangeDecline(
+            reason,
+          )
+        }
+      />
+    </SafeAreaView>
+  );
+}
+
+function TimeChangeCard({
+  item,
+  busy,
+  disabled,
+  onAccept,
+  onDecline,
+  onOpen,
+}: {
+  item:
+    PendingTimeChange;
+
+  busy:
+    boolean;
+
+  disabled:
+    boolean;
+
+  onAccept:
+    () => void;
+
+  onDecline:
+    () => void;
+
+  onOpen:
+    () => void;
+}) {
+  const {
+    contract,
+    session,
+  } = item;
+
+  return (
+    <View
+      style={
+        styles.timeChangeCard
+      }
+    >
+      <Pressable
+        onPress={
+          onOpen
+        }
+        style={
+          styles.timeChangeOpen
+        }
+      >
+        <View
+          style={
+            styles.timeChangeTop
+          }
+        >
+          <View
             style={
-              styles.scheduleButton
+              styles.timeChangeBadge
             }
           >
             <Text
               style={
-                styles.scheduleButtonText
+                styles.timeChangeBadgeText
               }
             >
-              My schedule
+              ACTION REQUIRED
             </Text>
-          </Pressable>
+          </View>
+
+          <Text
+            style={
+              styles.timeChangeCode
+            }
+          >
+            {
+              contract.publicCode
+            }
+          </Text>
         </View>
 
-        {/* CARE CONTRACTS */}
+        <Text
+          style={
+            styles.timeChangeTitle
+          }
+        >
+          {serviceLabel(
+            contract.serviceType,
+          )}
+          {' · '}
+          {
+            contract.recipientName
+          }
+        </Text>
 
-<Pressable
-  onPress={() => {
-    /*
-     * If exactly one contract needs a response,
-     * take the caretaker directly to it.
-     *
-     * Otherwise open the contracts workspace so
-     * they can see Needs response / Active / Past.
-     */
-    if (
-      pendingContractCount === 1
-    ) {
-      router.push({
-        pathname:
-          '/(caretaker)/care-contracts/[contractId]',
-        params: {
-          contractId:
-            pendingContracts[0].id,
-        },
-      });
-
-      return;
-    }
-
-    router.push(
-      '/(caretaker)/care-contracts' as any,
-    );
-  }}
-  style={({ pressed }) => [
-    styles.contractCard,
-
-    pendingContractCount > 0 &&
-      styles.contractCardAttention,
-
-    pressed &&
-      styles.pressed,
-  ]}
->
-  <View
-    style={styles.contractIcon}
-  >
-    <Text
-      style={
-        styles.contractIconText
-      }
-    >
-      C
-    </Text>
-  </View>
-
-  <View
-    style={styles.contractCopy}
-  >
-    <View
-      style={
-        styles.contractTitleRow
-      }
-    >
-      <Text
-        style={
-          styles.contractTitle
-        }
-      >
-        Care Contracts
-      </Text>
-
-      {pendingContractCount >
-      0 ? (
         <View
           style={
-            styles.contractResponseBadge
+            styles.timeChangeCompare
           }
+        >
+          <View
+            style={
+              styles.timeChangeBlock
+            }
+          >
+            <Text
+              style={
+                styles.timeChangeLabel
+              }
+            >
+              Current
+            </Text>
+
+            <Text
+              style={
+                styles.timeChangeValue
+              }
+            >
+              {formatDateTime(
+                session.scheduledStartAt,
+              )}
+            </Text>
+
+            <Text
+              style={
+                styles.timeChangeEnd
+              }
+            >
+              Until{' '}
+              {formatDateTime(
+                session.scheduledEndAt,
+              )}
+            </Text>
+          </View>
+
+          <View
+            style={
+              styles.timeChangeArrowWrap
+            }
+          >
+            <Text
+              style={
+                styles.timeChangeArrow
+              }
+            >
+              →
+            </Text>
+          </View>
+
+          <View
+            style={
+              styles.timeChangeBlock
+            }
+          >
+            <Text
+              style={
+                styles.timeChangeLabel
+              }
+            >
+              Requested
+            </Text>
+
+            <Text
+              style={
+                styles.timeChangeValueRequested
+              }
+            >
+              {formatDateTime(
+                session.proposedStartAt!,
+              )}
+            </Text>
+
+            {session.proposedEndAt ? (
+              <Text
+                style={
+                  styles.timeChangeEnd
+                }
+              >
+                Until{' '}
+                {formatDateTime(
+                  session.proposedEndAt,
+                )}
+              </Text>
+            ) : null}
+          </View>
+        </View>
+
+        <Text
+          style={
+            styles.timeChangeDetailsLink
+          }
+        >
+          View session details
+        </Text>
+      </Pressable>
+
+      <View
+        style={
+          styles.timeChangeActions
+        }
+      >
+        <Pressable
+          disabled={
+            busy ||
+            disabled
+          }
+          onPress={
+            onDecline
+          }
+          style={[
+            styles.timeChangeSecondary,
+
+            (
+              busy ||
+              disabled
+            ) &&
+              styles.disabled,
+          ]}
         >
           <Text
             style={
-              styles.contractResponseBadgeText
+              styles.timeChangeSecondaryText
             }
           >
-            {pendingContractCount ===
-            1
-              ? '1 NEW'
-              : `${pendingContractCount} NEW`}
+            Keep original
           </Text>
-        </View>
-      ) : null}
+        </Pressable>
+
+        <Pressable
+          disabled={
+            busy ||
+            disabled
+          }
+          onPress={
+            onAccept
+          }
+          style={[
+            styles.timeChangePrimary,
+
+            (
+              busy ||
+              disabled
+            ) &&
+              styles.disabled,
+          ]}
+        >
+          {busy ? (
+            <ActivityIndicator
+              color="#FFFFFF"
+            />
+          ) : (
+            <Text
+              style={
+                styles.timeChangePrimaryText
+              }
+            >
+              Accept change
+            </Text>
+          )}
+        </Pressable>
+      </View>
     </View>
-
-    <Text
-      style={
-        styles.contractBody
-      }
-    >
-      {pendingContractCount > 0
-        ? pendingContractCount === 1
-          ? 'A recurring care contract needs your response.'
-          : `${pendingContractCount} recurring care contracts need your response.`
-        : activeContractCount > 0
-          ? activeContractCount === 1
-            ? 'You have 1 active recurring care contract.'
-            : `You have ${activeContractCount} active recurring care contracts.`
-          : 'Recurring care assignments, upcoming dates and relief requests.'}
-    </Text>
-
-    {pendingContractCount >
-    0 ? (
-      <Text
-        style={
-          styles.contractAction
-        }
-      >
-        Review contract
-      </Text>
-    ) : null}
-  </View>
-
-  <Text
-    style={
-      styles.contractArrow
-    }
-  >
-    ›
-  </Text>
-</Pressable>
-
-        {/* UPCOMING ASSIGNMENTS */}
-
-        {activeAssignments.length ===
-        0 ? (
-          <View
-            style={styles.todayCard}
-          >
-            <View
-              style={styles.todayIcon}
-            >
-              <Text
-                style={
-                  styles.todayIconText
-                }
-              >
-                ◷
-              </Text>
-            </View>
-
-            <View
-              style={styles.todayCopy}
-            >
-              <Text
-                style={
-                  styles.todayTitle
-                }
-              >
-                No confirmed care yet
-              </Text>
-
-              <Text
-                style={
-                  styles.todayBody
-                }
-              >
-                Accepted requests and
-                upcoming sessions will
-                appear here.
-              </Text>
-            </View>
-          </View>
-        ) : (
-          activeAssignments
-            .slice(0, 3)
-            .map((item) => (
-              <Pressable
-                key={item.id}
-                onPress={() => {
-                  const sessionId =
-                    item.booking
-                      .session?.id;
-
-                  if (sessionId) {
-                    router.push({
-                      pathname:
-                        '/(caretaker)/active',
-                      params: {
-                        sessionId,
-                      },
-                    });
-
-                    return;
-                  }
-
-                  router.push(
-                    '/(caretaker)/schedule',
-                  );
-                }}
-                style={({
-                  pressed,
-                }) => [
-                  styles.upcomingCard,
-                  pressed &&
-                    styles.pressed,
-                ]}
-              >
-                <View
-                  style={
-                    styles.upcomingTop
-                  }
-                >
-                  <View
-                    style={
-                      styles.upcomingServicePill
-                    }
-                  >
-                    <Text
-                      style={
-                        styles.upcomingServiceText
-                      }
-                    >
-                      {serviceLabel(
-                        item.booking
-                          .serviceType,
-                      )}
-                    </Text>
-                  </View>
-
-                  <Text
-                    style={
-                      styles.upcomingCode
-                    }
-                  >
-                    {
-                      item.booking
-                        .publicCode
-                    }
-                  </Text>
-                </View>
-
-                <Text
-                  style={
-                    styles.upcomingWhen
-                  }
-                >
-                  {formatDateTime(
-                    item.scheduledStartAt,
-                  )}
-                </Text>
-
-                {(() => {
-                  const location =
-                    item.booking
-                      .serviceLocation;
-
-                  const label =
-                    location?.label?.trim();
-
-                  const address =
-                    location?.addressText?.trim();
-
-                  const primary =
-                    address ||
-                    label ||
-                    'Confirmed care location';
-
-                  return (
-                    <View
-                      style={
-                        styles.upcomingLocationBlock
-                      }
-                    >
-                      <Text
-                        style={
-                          styles.upcomingLocationLabel
-                        }
-                      >
-                        Care location
-                      </Text>
-
-                      <Text
-                        style={
-                          styles.upcomingLocation
-                        }
-                        numberOfLines={2}
-                      >
-                        {primary}
-                      </Text>
-                    </View>
-                  );
-                })()}
-
-                <Text
-                  style={
-                    styles.openCareText
-                  }
-                >
-                  {item.booking.session
-                    ? 'Open care session ›'
-                    : 'View schedule ›'}
-                </Text>
-              </Pressable>
-            ))
-        )}
-      </ScrollView>
-    </SafeAreaView>
   );
 }
 
@@ -1628,6 +1766,244 @@ contractResponseBadgeText: {
         theme.colors
           .textSecondary,
       textAlign: 'center',
+    },
+
+    timeChangeCard: {
+      marginBottom:
+        14,
+
+      borderRadius:
+        22,
+
+      overflow:
+        'hidden',
+
+      borderWidth:
+        1,
+
+      borderColor:
+        theme.colors.primary,
+
+      backgroundColor:
+        theme.colors.surface,
+    },
+
+    timeChangeOpen: {
+      padding:
+        18,
+    },
+
+    timeChangeTop: {
+      flexDirection:
+        'row',
+
+      alignItems:
+        'center',
+
+      justifyContent:
+        'space-between',
+
+      gap:
+        10,
+    },
+
+    timeChangeBadge: {
+      paddingHorizontal:
+        9,
+
+      paddingVertical:
+        5,
+
+      borderRadius:
+        999,
+
+      backgroundColor:
+        theme.colors.primarySoft,
+    },
+
+    timeChangeBadgeText: {
+      ...careTypography.label,
+
+      color:
+        theme.colors.primary,
+    },
+
+    timeChangeCode: {
+      ...careTypography.caption,
+
+      color:
+        theme.colors.textTertiary,
+    },
+
+    timeChangeTitle: {
+      ...careTypography.headline,
+
+      marginTop:
+        14,
+
+      color:
+        theme.colors.text,
+    },
+
+    timeChangeCompare: {
+      flexDirection:
+        'row',
+
+      alignItems:
+        'stretch',
+
+      gap:
+        8,
+
+      marginTop:
+        16,
+    },
+
+    timeChangeBlock: {
+      flex:
+        1,
+
+      padding:
+        12,
+
+      borderRadius:
+        14,
+
+      backgroundColor:
+        theme.colors.background,
+    },
+
+    timeChangeLabel: {
+      ...careTypography.label,
+
+      color:
+        theme.colors.textTertiary,
+    },
+
+    timeChangeValue: {
+      ...careTypography.body,
+
+      marginTop:
+        5,
+
+      color:
+        theme.colors.text,
+    },
+
+    timeChangeValueRequested: {
+      ...careTypography.body,
+
+      marginTop:
+        5,
+
+      color:
+        theme.colors.primary,
+    },
+
+    timeChangeEnd: {
+      ...careTypography.caption,
+
+      marginTop:
+        3,
+
+      color:
+        theme.colors.textSecondary,
+    },
+
+    timeChangeArrowWrap: {
+      alignItems:
+        'center',
+
+      justifyContent:
+        'center',
+    },
+
+    timeChangeArrow: {
+      ...careTypography.headline,
+
+      color:
+        theme.colors.primary,
+    },
+
+    timeChangeDetailsLink: {
+      ...careTypography.button,
+
+      marginTop:
+        14,
+
+      color:
+        theme.colors.primary,
+    },
+
+    timeChangeActions: {
+      flexDirection:
+        'row',
+
+      gap:
+        10,
+
+      paddingHorizontal:
+        18,
+
+      paddingBottom:
+        18,
+    },
+
+    timeChangeSecondary: {
+      flex:
+        1,
+
+      minHeight:
+        50,
+
+      alignItems:
+        'center',
+
+      justifyContent:
+        'center',
+
+      borderRadius:
+        14,
+
+      borderWidth:
+        1,
+
+      borderColor:
+        theme.colors.border,
+    },
+
+    timeChangeSecondaryText: {
+      ...careTypography.button,
+
+      color:
+        theme.colors.textSecondary,
+    },
+
+    timeChangePrimary: {
+      flex:
+        1.25,
+
+      minHeight:
+        50,
+
+      alignItems:
+        'center',
+
+      justifyContent:
+        'center',
+
+      borderRadius:
+        14,
+
+      backgroundColor:
+        theme.colors.primary,
+    },
+
+    timeChangePrimaryText: {
+      ...careTypography.button,
+
+      color:
+        '#FFFFFF',
     },
 
     offerCard: {

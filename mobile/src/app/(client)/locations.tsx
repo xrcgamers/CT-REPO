@@ -1,3 +1,4 @@
+import { useCaretakeTheme } from '@/hooks/use-caretake-theme';
 import {
   useCallback,
   useState,
@@ -17,9 +18,6 @@ import {
   useAuth,
 } from '@/context/auth-context';
 import {
-  mobileTheme as theme,
-} from '@/design';
-import {
   listServiceLocations,
 } from '@/lib/booking-api';
 import {
@@ -30,6 +28,8 @@ import type {
 } from '@/types/booking';
 
 export default function LocationsScreen() {
+  const theme = useCaretakeTheme();
+  const styles = createStyles(theme);
   const { session } = useAuth();
   const [items, setItems] =
     useState<ServiceLocation[]>([]);
@@ -125,7 +125,7 @@ export default function LocationsScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(theme: ReturnType<typeof useCaretakeTheme>) { return StyleSheet.create({
   screen: {
     flex: 1,
     backgroundColor:
@@ -179,4 +179,4 @@ const styles = StyleSheet.create({
       theme.colors.textSecondary,
     marginTop: theme.spacing.xs,
   },
-});
+}); }

@@ -1,0 +1,26 @@
+import { Module } from '@nestjs/common';
+
+import { CareCircleAuthorizationService } from './care-circle-authorization.service';
+import { CareCircleController } from './care-circle.controller';
+import { CareCircleQueryService } from './care-circle-query.service';
+import { CareCircleNotificationService } from './care-circle-notification.service';
+import { CareCircleService } from './care-circle.service';
+
+@Module({
+  controllers: [
+    CareCircleController,
+  ],
+  providers: [
+    CareCircleService,
+    CareCircleAuthorizationService,
+    CareCircleQueryService,
+    CareCircleNotificationService,
+  ],
+  exports: [
+    CareCircleService,
+    CareCircleAuthorizationService,
+    CareCircleQueryService,
+    CareCircleNotificationService,
+  ],
+})
+export class CareCircleModule {}

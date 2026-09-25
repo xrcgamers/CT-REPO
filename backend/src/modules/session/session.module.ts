@@ -16,6 +16,7 @@ import {
 import {
   SessionService,
 } from './session.service';
+import { CareCircleModule } from '../care-circle/care-circle.module';
 import {
   ActivitiesModule,
 } from '../activities/activities.module';
@@ -25,6 +26,7 @@ import {
 
 @Module({
   imports: [
+    CareCircleModule,
     BullModule.registerQueue({
       name: SESSION_QUEUE,
     }),

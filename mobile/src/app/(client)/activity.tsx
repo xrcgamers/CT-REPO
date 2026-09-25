@@ -1,3 +1,14 @@
+import { useCaretakeTheme } from '@/hooks/use-caretake-theme';
+import {
+  favouriteCaretaker,
+  getCareAgainPrefill,
+  listCareAgainSuggestions,
+  removeFavouriteCaretaker,
+  type CareAgainSuggestion,
+} from '@/lib/care-circle-retention-api';
+import {
+  listCareCircleBookings,
+} from '@/lib/care-circle-activity-api';
 import {
   router,
   useFocusEffect,
@@ -23,27 +34,38 @@ import {
   useClientBookingDrafts,
 } from '@/features/client/drafts/ClientBookingDrafts';
 import {
-  mobileTheme as theme,
-} from '@/design';
-import {
   bookingStatusLabel,
 } from '@/features/client/booking/lifecycle';
-import {
-  getCareAgain,
-  type CareAgainSuggestion,
-} from '@/lib/retention-api';
-import {
-  listBookings,
-  type ClientBooking,
+import type {
+  ClientBooking,
 } from '@/lib/booking-api';
 import {
   getUserErrorMessage,
 } from '@/lib/user-error';
 
+import {
+  getClientContract,
+  listClientContracts,
+} from '@/lib/contracts-api';
+
+import type {
+  ClientContractSession,
+} from '@/lib/contracts-api';
+import { typography as careTypography } from '@/design/typography';
+
 type ActivityTab =
   | 'UPCOMING'
   | 'ACTIVE'
   | 'PAST';
+
+type ActivityContractSession = {
+  contractId: string;
+  contractPublicCode: string;
+  serviceType: string;
+  recipientName: string;
+  serviceLocationLabel?: string | null;
+  session: ClientContractSession;
+};
 
 const ACTIVE =
   new Set([
@@ -70,6 +92,8 @@ const PAST =
   ]);
 
 export default function ActivityScreen() {
+  const theme = useCaretakeTheme();
+  const styles = createStyles(theme);
   const {
     session,
   } = useAuth();
@@ -87,10 +111,23 @@ export default function ActivityScreen() {
   const [items, setItems] =
     useState<ClientBooking[]>([]);
 
+  const [
+    contractSessions,
+    setContractSessions,
+  ] =
+    useState<
+      ActivityContractSession[]
+    >([]);
+
   const [careAgain, setCareAgain] =
     useState<
       CareAgainSuggestion[]
     >([]);
+  const [favouriteOverrides, setFavouriteOverrides] =
+    useState<Record<string, boolean>>({});
+  const [favouriteBusy, setFavouriteBusy] =
+    useState<string | null>(null);
+
 
   const [loading, setLoading] =
     useState(true);
@@ -111,12 +148,12 @@ export default function ActivityScreen() {
         const [
           bookingResponse,
           retentionResponse,
+          contractListResponse,
         ] =
           await Promise.all([
-            listBookings(
-              session.accessToken,
-            ),
-            getCareAgain(),
+            listCareCircleBookings(),
+            listCareAgainSuggestions(),
+            listClientContracts(),
           ]);
 
         setItems(
@@ -127,6 +164,71 @@ export default function ActivityScreen() {
         setCareAgain(
           retentionResponse.data ??
             [],
+        );
+
+        const contractDetails =
+          await Promise.all(
+            (
+              contractListResponse.data ??
+              []
+            ).map(
+              async contract => {
+                try {
+                  const response =
+                    await getClientContract(
+                      contract.id,
+                    );
+
+                  return response.data;
+                } catch {
+                  return null;
+                }
+              },
+            ),
+          );
+
+        setContractSessions(
+          contractDetails
+            .filter(
+              (
+                contract,
+              ): contract is NonNullable<
+                typeof contract
+              > =>
+                Boolean(
+                  contract,
+                ),
+            )
+            .flatMap(
+              contract =>
+                contract.sessions.map(
+                  sessionItem => ({
+                    contractId:
+                      contract.id,
+
+                    contractPublicCode:
+                      contract.publicCode,
+
+                    serviceType:
+                      contract.serviceType,
+
+                    recipientName:
+                      contract.recipientName,
+
+                    serviceLocationLabel:
+                      contract
+                        .serviceLocation
+                        ?.label ??
+                      contract
+                        .serviceLocation
+                        ?.addressText ??
+                      null,
+
+                    session:
+                      sessionItem,
+                  }),
+                ),
+            ),
         );
       } catch (e: unknown) {
         setError(
@@ -189,68 +291,199 @@ export default function ActivityScreen() {
       );
     }, [items, tab]);
 
-  function bookAgain(
-    suggestion:
-      CareAgainSuggestion,
+  const visibleContractSessions =
+    useMemo(() => {
+      const terminal =
+        new Set([
+          'CANCELLED_BY_CLIENT',
+          'SERVICE_FAILURE',
+          'COMPLETED',
+        ]);
+
+      const rows =
+        contractSessions
+          .filter(
+            item =>
+              !item.session.booking,
+          )
+          .sort(
+            (a, b) => {
+              const left =
+                new Date(
+                  a.session
+                    .scheduledStartAt,
+                ).getTime();
+
+              const right =
+                new Date(
+                  b.session
+                    .scheduledStartAt,
+                ).getTime();
+
+              return tab ===
+                'PAST'
+                ? right -
+                    left
+                : left -
+                    right;
+            },
+          );
+
+      if (
+        tab ===
+        'ACTIVE'
+      ) {
+        return [];
+      }
+
+      if (
+        tab ===
+        'PAST'
+      ) {
+        return rows.filter(
+          item =>
+            terminal.has(
+              item.session
+                .status,
+            ),
+        );
+      }
+
+      return rows.filter(
+        item =>
+          !terminal.has(
+            item.session
+              .status,
+          ),
+      );
+    }, [
+      contractSessions,
+      tab,
+    ]);
+
+  async function toggleFavourite(
+    suggestion: CareAgainSuggestion,
   ) {
+    const caretaker = suggestion.caretaker;
+    if (!caretaker || favouriteBusy === caretaker.id) return;
+
+    const current =
+      favouriteOverrides[caretaker.id] ??
+      caretaker.isFavourite;
+
+    setFavouriteBusy(caretaker.id);
+    setError('');
+
+    try {
+      if (current) {
+        await removeFavouriteCaretaker(caretaker.id);
+      } else {
+        await favouriteCaretaker(caretaker.id);
+      }
+
+      setFavouriteOverrides(previous => ({
+        ...previous,
+        [caretaker.id]: !current,
+      }));
+    } catch (e: unknown) {
+      setError(
+        getUserErrorMessage(
+          e,
+          current
+            ? 'We could not remove this Caretaker from favourites. Please try again.'
+            : 'We could not add this Caretaker to favourites. Please try again.',
+        ),
+      );
+    } finally {
+      setFavouriteBusy(null);
+    }
+  }
+
+  async function bookAgain(
+    suggestion: CareAgainSuggestion,
+  ) {
+    const response =
+      await getCareAgainPrefill(
+        suggestion.bookingId,
+      );
+
+    const prefill =
+      response.data;
+
+    /*
+     * Always create a NEW local booking session.
+     * Historical Booking and ServiceLocation ids are never reused.
+     */
     const draft =
       createDraft(
-        suggestion.serviceType,
+        prefill.serviceType,
         'NOW',
       );
 
-    updateDraft(draft.id, {
-      recipientName:
-        suggestion.careRecipient
-          ? [
-              suggestion.careRecipient
-                .firstName,
-              suggestion.careRecipient
-                .lastName,
-            ]
-              .filter(Boolean)
-              .join(' ')
-          : '',
-      careRecipientId:
-        suggestion.careRecipient?.id,
-      durationMinutes:
-        Math.max(
-          60,
-          suggestion
-            .requestedDurationHours *
+    updateDraft(
+      draft.id,
+      {
+        recipientName:
+          suggestion.careRecipient
+            ? [
+                suggestion.careRecipient.firstName,
+                suggestion.careRecipient.lastName,
+              ]
+                .filter(Boolean)
+                .join(' ')
+            : '',
+
+        careRecipientId:
+          prefill.careRecipientId,
+
+        durationMinutes:
+          Math.max(
             60,
-        ),
-      address:
-        suggestion.location
-          ?.addressText ?? '',
-      latitude:
-        suggestion.location
-          ?.latitude ?? null,
-      longitude:
-        suggestion.location
-          ?.longitude ?? null,
-      serviceLocationId:
-        undefined,
-      preferredCaretakerId:
-        suggestion.caretaker.id,
-      activities:
-        [...suggestion.activities],
-      quotedBookingId:
-        undefined,
-      quoteSnapshot:
-        undefined,
-      bookingMode: 'NOW',
-      scheduledAt: null,
-      step: 5,
-    });
+            prefill.requestedDurationMinutes,
+          ),
+
+        address:
+          prefill.location.addressText,
+
+        latitude:
+          prefill.location.latitude,
+
+        longitude:
+          prefill.location.longitude,
+
+        serviceLocationId:
+          undefined,
+
+        preferredCaretakerId:
+          prefill.preferredCaretakerId ??
+          undefined,
+
+        activities:
+          prefill.activities.map(
+            activity =>
+              activity.title,
+          ),
+
+        quotedBookingId:
+          undefined,
+
+        quoteSnapshot:
+          undefined,
+
+        bookingMode: 'NOW',
+        scheduledAt: null,
+        step: 5,
+      },
+    );
 
     router.push({
       pathname:
         '/(client)/care' as any,
       params: {
         serviceType:
-          suggestion.serviceType,
-        draftId: draft.id,
+          prefill.serviceType,
+        draftId:
+          draft.id,
       },
     });
   }
@@ -342,7 +575,8 @@ export default function ActivityScreen() {
 
       {!loading &&
       !error &&
-      visible.length === 0 ? (
+      visible.length === 0 &&
+      visibleContractSessions.length === 0 ? (
         <View style={styles.empty}>
           <Text
             style={styles.emptyTitle}
@@ -369,8 +603,7 @@ export default function ActivityScreen() {
           const suggestion =
             careAgain.find(
               candidate =>
-                candidate
-                  .sourceBookingId ===
+                candidate.bookingId ===
                 item.id,
             );
 
@@ -464,41 +697,229 @@ export default function ActivityScreen() {
 
               {tab === 'PAST' &&
               suggestion ? (
-                <Pressable
-                  onPress={event => {
-                    event.stopPropagation();
-                    bookAgain(
-                      suggestion,
-                    );
-                  }}
-                  style={
-                    styles.bookAgain
-                  }
-                >
-                  <Text
-                    style={
-                      styles.bookAgainText
-                    }
+                <View style={styles.retentionActions}>
+                  {suggestion.caretaker ? (
+                    <Pressable
+                      disabled={
+                        favouriteBusy ===
+                        suggestion.caretaker.id
+                      }
+                      onPress={event => {
+                        event.stopPropagation();
+                        void toggleFavourite(
+                          suggestion,
+                        );
+                      }}
+                      style={styles.favouriteButton}
+                    >
+                      <Text style={styles.favouriteButtonText}>
+                        {(favouriteOverrides[
+                          suggestion.caretaker.id
+                        ] ??
+                          suggestion.caretaker
+                            .isFavourite)
+                          ? 'Favourited'
+                          : 'Favourite Caretaker'}
+                      </Text>
+                    </Pressable>
+                  ) : null}
+
+                  <Pressable
+                    onPress={event => {
+                      event.stopPropagation();
+                      void bookAgain(
+                        suggestion,
+                      );
+                    }}
+                    style={styles.bookAgain}
                   >
-                    Care again with{' '}
-                    {
-                      suggestion
-                        .caretaker
-                        .firstName
-                    }
-                  </Text>
-                </Pressable>
+                    <Text style={styles.bookAgainText}>
+                      Care again with{' '}
+                      {suggestion.caretaker?.firstName ?? 'this Caretaker'}
+                    </Text>
+                  </Pressable>
+                </View>
               ) : null}
             </Pressable>
           );
         })}
       </View>
+
+      {visibleContractSessions.length >
+      0 ? (
+        <View
+          style={
+            styles.list
+          }
+        >
+          <Text
+            style={
+              styles.eyebrow
+            }
+          >
+            CONTRACT SCHEDULE
+          </Text>
+
+          {visibleContractSessions.map(
+            item => (
+              <Pressable
+                key={
+                  item.session.id
+                }
+                onPress={() =>
+                  router.push({
+                    pathname:
+                      '/(client)/contracts/[contractId]/sessions/[sessionId]',
+
+                    params: {
+                      contractId:
+                        item.contractId,
+
+                      sessionId:
+                        item.session.id,
+                    },
+                  } as any)
+                }
+                style={
+                  styles.card
+                }
+              >
+                <View
+                  style={
+                    styles.cardTop
+                  }
+                >
+                  <View
+                    style={
+                      styles.cardCopy
+                    }
+                  >
+                    <Text
+                      style={
+                        styles.service
+                      }
+                    >
+                      {item.serviceType
+                        .replace(
+                          /_/g,
+                          ' ',
+                        )
+                        .toLowerCase()
+                        .replace(
+                          /^./,
+                          c =>
+                            c.toUpperCase(),
+                        )}
+                    </Text>
+
+                    <Text
+                      style={
+                        styles.recipient
+                      }
+                    >
+                      {
+                        item.recipientName
+                      }
+                    </Text>
+                  </View>
+
+                  <Text
+                    style={
+                      styles.status
+                    }
+                  >
+                    {item.session.status
+                      .split(
+                        '_',
+                      )
+                      .join(
+                        ' ',
+                      )
+                      .toLowerCase()
+                      .replace(
+                        /^./,
+                        c =>
+                          c.toUpperCase(),
+                      )}
+                  </Text>
+                </View>
+
+                <Text
+                  style={
+                    styles.meta
+                  }
+                >
+                  {new Intl.DateTimeFormat(
+                    'en-UG',
+                    {
+                      timeZone:
+                        'Africa/Kampala',
+
+                      weekday:
+                        'short',
+
+                      month:
+                        'short',
+
+                      day:
+                        'numeric',
+
+                      hour:
+                        'numeric',
+
+                      minute:
+                        '2-digit',
+                    },
+                  ).format(
+                    new Date(
+                      item.session
+                        .scheduledStartAt,
+                    ),
+                  )}
+                  {' – '}
+                  {new Intl.DateTimeFormat(
+                    'en-UG',
+                    {
+                      timeZone:
+                        'Africa/Kampala',
+
+                      hour:
+                        'numeric',
+
+                      minute:
+                        '2-digit',
+                    },
+                  ).format(
+                    new Date(
+                      item.session
+                        .scheduledEndAt,
+                    ),
+                  )}
+                </Text>
+
+                <Text
+                  style={
+                    styles.location
+                  }
+                >
+                  Contract{' '}
+                  {
+                    item.contractPublicCode
+                  }
+                  {item.serviceLocationLabel
+                    ? ` · ${item.serviceLocationLabel}`
+                    : ''}
+                </Text>
+              </Pressable>
+            ),
+          )}
+        </View>
+      ) : null}
     </ScrollView>
   );
 }
 
-const styles =
-  StyleSheet.create({
+function createStyles(theme: ReturnType<typeof useCaretakeTheme>) { return StyleSheet.create({
     screen: {
       flex: 1,
       backgroundColor:
@@ -688,6 +1109,24 @@ const styles =
       marginTop: 4,
     },
 
+    retentionActions: {
+      marginTop: 12,
+      gap: 8,
+    },
+    favouriteButton: {
+      alignItems: 'center',
+      justifyContent: 'center',
+      minHeight: 44,
+      borderRadius: 12,
+      borderWidth: 1,
+      borderColor: theme.colors.primary,
+      paddingHorizontal: 14,
+      paddingVertical: 10,
+    },
+    favouriteButtonText: {
+      ...careTypography.label,
+      color: theme.colors.primary,
+    },
     bookAgain: {
       alignSelf: 'flex-start',
       marginTop:
@@ -710,4 +1149,4 @@ const styles =
       color:
         theme.colors.primary,
     },
-  });
+  }); }

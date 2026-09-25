@@ -76,6 +76,12 @@ export const caretakerIntakeApi = {
   getReadiness: (id: string) =>
     request<any>(`/staff/caretaker-candidates/${id}/readiness`),
 
+  clearDuplicateReview: (id: string, reason: string) =>
+    request<any>(`/staff/caretaker-candidates/${id}/clear-duplicate`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    }),
+
   setServices: (id: string, serviceTypes: string[]) =>
     request<any>(`/staff/caretaker-candidates/${id}/services`, {
       method: 'PUT',
@@ -86,6 +92,54 @@ export const caretakerIntakeApi = {
     request<any>(`/staff/caretaker-candidates/${id}/register`, {
       method: 'POST',
       body: JSON.stringify(body),
+    }),
+
+  startV2Review: (id: string) =>
+    request<any>(`/staff/caretaker-candidates/${id}/reviews`, { method: 'POST' }),
+
+  assessV2Requirement: (
+    id: string,
+    requirementCode: string,
+    body: { status: string; serviceType?: string; reference?: string; notes?: string },
+  ) =>
+    request<any>(
+      `/staff/caretaker-candidates/${id}/requirements/${encodeURIComponent(requirementCode)}`,
+      { method: 'PUT', body: JSON.stringify(body) },
+    ),
+
+  rejectV2Candidate: (id: string, reason: string) =>
+    request<any>(`/staff/caretaker-candidates/${id}/reject`, {
+      method: 'POST', body: JSON.stringify({ reason }),
+    }),
+
+  reopenV2Candidate: (id: string) =>
+    request<any>(`/staff/caretaker-candidates/${id}/reopen`, { method: 'POST' }),
+
+  acceptV2Candidate: (id: string, body: Record<string, unknown> = {}) =>
+    request<any>(`/staff/caretaker-candidates/${id}/accept`, {
+      method: 'POST', body: JSON.stringify(body),
+    }),
+
+  grantV2Override: (
+    id: string,
+    body: { serviceType: string; requirementCode?: string; reason: string; expiresAt?: string },
+  ) =>
+    request<any>(`/staff/caretaker-candidates/${id}/overrides`, {
+      method: 'POST', body: JSON.stringify(body),
+    }),
+
+  revokeV2Override: (id: string, overrideId: string, reason: string) =>
+    request<any>(`/staff/caretaker-candidates/${id}/overrides/${overrideId}/revoke`, {
+      method: 'POST', body: JSON.stringify({ reason }),
+    }),
+
+  resendActivation: (caretakerId: string) =>
+    request<any>(`/staff/caretakers/${caretakerId}/resend-activation`, { method: 'POST' }),
+
+  bulkAcceptV2Candidates: (candidateIds: string[]) =>
+    request<any>('/staff/caretaker-candidates/bulk-accept', {
+      method: 'POST',
+      body: JSON.stringify({ candidateIds }),
     }),
 
   listImports: () =>

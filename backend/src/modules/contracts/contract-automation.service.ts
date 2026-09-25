@@ -9,6 +9,8 @@ import {
   NotificationType,
   Role,
   SessionStatus,
+
+  ContractFailureReason,
 } from '@prisma/client';
 
 import {
@@ -96,6 +98,9 @@ export class ContractAutomationService {
   const rolling =
     await this.fillRollingWindows();
 
+    const reliefFailures =
+      await this.failExpiredUnresolvedRelief();
+
     const reconciled =
       await this.reconcileCompletedDates();
 
@@ -115,6 +120,8 @@ export class ContractAutomationService {
     new Date(),
   primaryMatching,
   rolling,
+
+      reliefFailures,
 
       reconciled,
 
@@ -138,6 +145,293 @@ export class ContractAutomationService {
     contractId,
   );
 }
+
+  // ===========================================================================
+  // UNRESOLVED RELIEF AT SERVICE START
+  // ===========================================================================
+
+  private async failExpiredUnresolvedRelief() {
+    const now =
+      new Date();
+
+    /*
+     * A relief request can remain open while Caretake continues
+     * matching or staff intervene manually.
+     *
+     * Once the scheduled service start has arrived, however,
+     * an unresolved relief request can no longer become the
+     * scheduled care service without changing history.
+     */
+    const rows =
+      await this.prisma.contractSession.findMany({
+        where: {
+          scheduledStartAt: {
+            lte:
+              now,
+          },
+
+          status: {
+            in: [
+              ContractSessionStatus.RELIEF_REQUESTED,
+              ContractSessionStatus.RELIEF_MATCHING,
+            ],
+          },
+
+          /*
+           * If an operational booking already exists, another
+           * operational workflow owns the outcome.
+           */
+          booking:
+            null,
+        },
+
+        include: {
+          contract: {
+            select: {
+              id:
+                true,
+
+              publicCode:
+                true,
+
+              clientId:
+                true,
+            },
+          },
+
+          assignedCaretaker: {
+            select: {
+              userId:
+                true,
+            },
+          },
+        },
+
+        orderBy: {
+          scheduledStartAt:
+            'asc',
+        },
+
+        take:
+          250,
+      });
+
+    if (
+      rows.length ===
+      0
+    ) {
+      return {
+        failed:
+          0,
+      };
+    }
+
+    let failed =
+      0;
+
+    for (
+      const row of rows
+    ) {
+      try {
+        /*
+         * updateMany makes this race-safe:
+         * if staff/client resolves relief between the query above
+         * and this mutation, the status predicate prevents us from
+         * overwriting the newly resolved session.
+         */
+        const result =
+          await this.prisma.contractSession.updateMany({
+            where: {
+              id:
+                row.id,
+
+              status: {
+                in: [
+                  ContractSessionStatus.RELIEF_REQUESTED,
+                  ContractSessionStatus.RELIEF_MATCHING,
+                ],
+              },
+
+              booking:
+                null,
+            },
+
+            data: {
+              status:
+                ContractSessionStatus.SERVICE_FAILURE,
+
+              failureReason:
+                ContractFailureReason.CT_UNAVAILABLE_NO_RELIEF,
+
+              proposedReliefCaretakerId:
+                null,
+            },
+          });
+
+        if (
+          result.count ===
+          0
+        ) {
+          continue;
+        }
+
+        failed +=
+          1;
+
+        /*
+         * Any pending relief-management notification for this
+         * session is now historical rather than actionable.
+         */
+        try {
+          await this.prisma.notification.updateMany({
+            where: {
+              referenceType:
+                'CONTRACT_SESSION',
+
+              type: {
+                in: [
+                  NotificationType.CONTRACT_RELIEF_REQUIRED,
+                  NotificationType.CONTRACT_ACTION_REQUIRED,
+                ],
+              },
+
+              referenceId:
+                row.id,
+
+              actionRequired:
+                true,
+            },
+
+            data: {
+              actionRequired:
+                false,
+            },
+          });
+        } catch {
+          // Notification cleanup is secondary.
+        }
+
+        // --------------------------------------------------------------
+        // Client notification
+        // --------------------------------------------------------------
+
+        try {
+          await this.notifications.create({
+            userId:
+              row.contract.clientId,
+
+            type:
+              NotificationType.CONTRACT_RELIEF_REQUIRED,
+
+            title:
+              'Care session could not be covered',
+
+            body:
+              `Caretake could not secure a replacement caretaker in time for your scheduled session in contract ${row.contract.publicCode}. The session has been marked as a service failure and will be reviewed for resolution.`,
+
+            data: {
+              contractId:
+                row.contract.id,
+
+              contractSessionId:
+                row.id,
+
+              publicCode:
+                row.contract.publicCode,
+
+              scheduledStartAt:
+                row.scheduledStartAt,
+
+              failureReason:
+                'CT_UNAVAILABLE_NO_RELIEF',
+
+              action:
+                'CONTRACT_SESSION_SERVICE_FAILURE',
+            },
+
+            referenceType:
+              'CONTRACT_SESSION',
+
+            referenceId:
+              row.id,
+
+            actionRequired:
+              false,
+
+            sendPush:
+              true,
+          });
+        } catch {
+          // Session failure already committed.
+        }
+
+        // --------------------------------------------------------------
+        // Original caretaker notification
+        // --------------------------------------------------------------
+
+        if (
+          row.assignedCaretaker
+            ?.userId
+        ) {
+          try {
+            await this.notifications.create({
+              userId:
+                row.assignedCaretaker.userId,
+
+              type:
+                NotificationType.SYSTEM,
+
+              title:
+                'Relief request closed',
+
+              body:
+                `A replacement was not confirmed in time for your session in contract ${row.contract.publicCode}. The care session has been marked as a service failure.`,
+
+              data: {
+                contractId:
+                  row.contract.id,
+
+                contractSessionId:
+                  row.id,
+
+                publicCode:
+                  row.contract.publicCode,
+
+                failureReason:
+                  'CT_UNAVAILABLE_NO_RELIEF',
+
+                action:
+                  'RELIEF_SERVICE_FAILURE',
+              },
+
+              referenceType:
+                'CONTRACT_SESSION',
+
+              referenceId:
+                row.id,
+
+              actionRequired:
+                false,
+
+              sendPush:
+                true,
+            });
+          } catch {
+            // Session failure already committed.
+          }
+        }
+      } catch {
+        /*
+         * One bad session must not stop the maintenance run from
+         * processing other contracts.
+         */
+      }
+    }
+
+    return {
+      failed,
+    };
+  }
 
   private async matchPendingPrimaryCaretakers() {
   /*

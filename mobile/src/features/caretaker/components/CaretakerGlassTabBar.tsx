@@ -2,16 +2,18 @@ import { GlassView } from 'expo-glass-effect';
 import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { AppSymbol, type AppSymbolName } from '@/features/client/ui/AppSymbol';
-import { mobileTheme as theme } from '@/design';
+import { useCaretakeTheme } from '@/hooks/use-caretake-theme';
 
 const ITEMS: Record<string, { label: string; icon: AppSymbolName }> = {
-  caretake: { label: 'Home', icon: 'home' },
-  schedule: { label: 'Schedule', icon: 'calendar' },
-  earnings: { label: 'Earnings', icon: 'recent' },
+  index: { label: 'Home', icon: 'home' },
+  schedule: { label: 'Activity', icon: 'recent' },
+  caretake: { label: 'Care', icon: 'care' },
   'caretaker-account': { label: 'Account', icon: 'person' },
 };
 
 export function CaretakerGlassTabBar({ state, navigation }: any) {
+  const theme = useCaretakeTheme();
+  const styles = createStyles(theme);
   const current = String(state.routes[state.index]?.name ?? '');
 
   // Active care is a focused workflow. The floating Active Care control
@@ -22,7 +24,7 @@ export function CaretakerGlassTabBar({ state, navigation }: any) {
     <View pointerEvents="box-none" style={styles.anchor}>
       <GlassView
         glassEffectStyle="regular"
-        tintColor="rgba(255,255,255,0.58)"
+        tintColor={theme.colors.glass}
         style={styles.bar}
       >
         {Object.entries(ITEMS).map(([name, item]) => {
@@ -37,11 +39,16 @@ export function CaretakerGlassTabBar({ state, navigation }: any) {
               accessibilityLabel={item.label}
               accessibilityState={{ selected: focused }}
               onPress={() => navigation.navigate(name)}
-              style={[styles.item, focused && styles.itemActive]}
+              style={[
+                styles.item,
+                name === 'caretake' && styles.careItem,
+                focused && styles.itemActive,
+                name === 'caretake' && focused && styles.careItemActive,
+              ]}
             >
               <AppSymbol
                 name={item.icon}
-                size={21}
+                size={name === 'caretake' ? 24 : 21}
                 color={focused ? theme.colors.primary : theme.colors.textSecondary}
               />
               <Text style={[styles.label, focused && styles.labelActive]}>
@@ -55,7 +62,7 @@ export function CaretakerGlassTabBar({ state, navigation }: any) {
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(theme: ReturnType<typeof useCaretakeTheme>) { return StyleSheet.create({
   anchor: {
     position: 'absolute',
     left: 16,
@@ -72,7 +79,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.9)',
+    borderColor: theme.colors.glassBorder,
     ...Platform.select({
       web: { boxShadow: '0 12px 24px rgba(64,56,106,0.13)' },
       default: {
@@ -92,7 +99,15 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: 2,
   },
-  itemActive: { backgroundColor: 'rgba(93,69,216,0.10)' },
+  careItem: {
+    minHeight: 56,
+    transform: [{ translateY: -4 }],
+    backgroundColor: theme.colors.primarySoft,
+  },
+  careItemActive: {
+    backgroundColor: theme.colors.primarySoft,
+  },
+  itemActive: { backgroundColor: theme.colors.primarySoft },
   label: {
     ...theme.typography.caption,
     color: theme.colors.textSecondary,
@@ -100,4 +115,4 @@ const styles = StyleSheet.create({
   labelActive: {
     color: theme.colors.primary,
   },
-});
+}); }

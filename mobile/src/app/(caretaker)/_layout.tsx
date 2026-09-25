@@ -4,9 +4,10 @@ import { CaretakerLocationSync } from '@/components/caretaker-location-sync';
 import { useAuth } from '@/context/auth-context';
 import { ActiveCareButton } from '@/features/caretaker/components/ActiveCareButton';
 import { CaretakerGlassTabBar } from '@/features/caretaker/components/CaretakerGlassTabBar';
-import { mobileTheme as theme } from '@/design';
+import { useCaretakeTheme } from '@/hooks/use-caretake-theme';
 
 export default function CaretakerLayout() {
+  const theme = useCaretakeTheme();
   const { ready, session } = useAuth();
 
   if (!ready) return null;
@@ -16,19 +17,20 @@ export default function CaretakerLayout() {
   return (
     <CaretakerLocationSync>
       <Tabs
-        initialRouteName="caretake"
+        initialRouteName="index"
         tabBar={props => <CaretakerGlassTabBar {...props} />}
         screenOptions={{
           headerShown: false,
           sceneStyle: { backgroundColor: theme.colors.background },
         }}
       >
-        <Tabs.Screen name="caretake" options={{ title: 'Home' }} />
-        <Tabs.Screen name="schedule" options={{ title: 'Schedule' }} />
-        <Tabs.Screen name="earnings" options={{ title: 'Earnings' }} />
+        <Tabs.Screen name="index" options={{ title: 'Home' }} />
+        <Tabs.Screen name="schedule" options={{ title: 'Activity' }} />
+        <Tabs.Screen name="caretake" options={{ title: 'Care' }} />
         <Tabs.Screen name="caretaker-account" options={{ title: 'Account' }} />
+        <Tabs.Screen name="earnings" options={{ href: null }} />
         <Tabs.Screen name="active" options={{ href: null }} />
-      </Tabs>
+</Tabs>
 
       <ActiveCareButton />
     </CaretakerLocationSync>

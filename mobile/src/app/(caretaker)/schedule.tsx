@@ -29,14 +29,39 @@ import {
   type CaretakerAssignment,
 } from '@/lib/caretaker-api';
 
+import {
+  listCaretakerContracts,
+} from '@/lib/caretaker-contracts-api';
+
+import type {
+  CaretakerContractSession,
+} from '@/lib/caretaker-contracts-api';
+
 import { mobileTheme as theme } from '@/design';
 import { getUserErrorMessage } from '@/lib/user-error';
+
+type ScheduleContractSession = {
+  contractId: string;
+  publicCode: string;
+  recipientName: string;
+  serviceType: string;
+  locationLabel?: string | null;
+  session: CaretakerContractSession;
+};
 
 export default function CareTakerScheduleScreen() {
   const { session } = useAuth();
 
   const [assignments, setAssignments] =
     useState<CaretakerAssignment[]>([]);
+
+  const [
+    contractSessions,
+    setContractSessions,
+  ] =
+    useState<
+      ScheduleContractSession[]
+    >([]);
 
   const [loading, setLoading] =
     useState(true);
@@ -53,19 +78,56 @@ export default function CareTakerScheduleScreen() {
     try {
       setError(null);
 
-      const response =
-        await listCaretakerAssignments(
-          session.accessToken,
-        );
+      const [
+        response,
+        contractResponse,
+      ] =
+        await Promise.all([
+          listCaretakerAssignments(
+            session.accessToken,
+          ),
+
+          listCaretakerContracts(),
+        ]);
 
       setAssignments(
-        response.data
-          .filter(assignment => assignment.status === 'ACTIVE')
-          .sort(
-            (a, b) =>
-              new Date(a.scheduledStartAt).getTime() -
-              new Date(b.scheduledStartAt).getTime(),
-          ),
+        response.data,
+      );
+
+      setContractSessions(
+        contractResponse.flatMap(
+          contract =>
+            contract.sessions.map(
+              sessionItem => ({
+                contractId:
+                  contract.id,
+
+                publicCode:
+                  contract.publicCode,
+
+                recipientName:
+                  contract.recipientName,
+
+                serviceType:
+                  contract.serviceType,
+
+                locationLabel:
+                  contract
+                    .serviceLocation
+                    ?.label ??
+                  contract
+                    .serviceLocation
+                    ?.address ??
+                  contract
+                    .serviceLocation
+                    ?.addressLine1 ??
+                  null,
+
+                session:
+                  sessionItem,
+              }),
+            ),
+        ),
       );
     } catch (e: any) {
       setError(
@@ -105,216 +167,447 @@ export default function CareTakerScheduleScreen() {
     });
   }
 
+  const upcomingAssignments =
+    assignments
+      .filter((assignment) =>
+        assignment.status === 'ACTIVE',
+      )
+      .sort(
+        (a, b) =>
+          new Date(a.scheduledStartAt).getTime() -
+          new Date(b.scheduledStartAt).getTime(),
+      );
+
+  const completedAssignments =
+    assignments
+      .filter((assignment) =>
+        assignment.status === 'COMPLETED' ||
+        assignment.booking.session?.status === 'COMPLETED' ||
+        assignment.booking.session?.status === 'COMPLETED_AUTO',
+      )
+      .sort(
+        (a, b) =>
+          new Date(b.scheduledStartAt).getTime() -
+          new Date(a.scheduledStartAt).getTime(),
+      );
+
+  const terminalContractStatuses =
+    new Set([
+      'CANCELLED_BY_CLIENT',
+      'SERVICE_FAILURE',
+      'COMPLETED',
+    ]);
+
+  const upcomingContractSessions =
+    contractSessions
+      .filter(
+        item =>
+          !item.session.booking &&
+          !terminalContractStatuses.has(
+            item.session.status,
+          ),
+      )
+      .sort(
+        (a, b) =>
+          new Date(
+            a.session
+              .scheduledStartAt,
+          ).getTime() -
+          new Date(
+            b.session
+              .scheduledStartAt,
+          ).getTime(),
+      );
+
+  const completedContractSessions =
+    contractSessions
+      .filter(
+        item =>
+          !item.session.booking &&
+          terminalContractStatuses.has(
+            item.session.status,
+          ),
+      )
+      .sort(
+        (a, b) =>
+          new Date(
+            b.session
+              .scheduledStartAt,
+          ).getTime() -
+          new Date(
+            a.session
+              .scheduledStartAt,
+          ).getTime(),
+      );
+
+  function ContractSessionCard({
+    item,
+  }: {
+    item:
+      ScheduleContractSession;
+  }) {
+    return (
+      <Pressable
+        onPress={() =>
+          router.push({
+            pathname:
+              '/(caretaker)/care-contracts/[contractId]/sessions/[sessionId]',
+
+            params: {
+              contractId:
+                item.contractId,
+
+              sessionId:
+                item.session.id,
+            },
+          } as any)
+        }
+        style={({ pressed }) => [
+          styles.card,
+          pressed &&
+            styles.pressed,
+        ]}
+      >
+        <View
+          style={
+            styles.cardHeader
+          }
+        >
+          <View
+            style={
+              styles.flex
+            }
+          >
+            <Text
+              style={
+                styles.service
+              }
+            >
+              {serviceLabel(
+                item.serviceType,
+              )}
+            </Text>
+
+            <Text
+              style={
+                styles.reference
+              }
+            >
+              Contract{' '}
+              {
+                item.publicCode
+              }
+            </Text>
+          </View>
+
+          <View
+            style={
+              styles.statusPill
+            }
+          >
+            <Text
+              style={
+                styles.statusText
+              }
+            >
+              {item.session.status
+                .split(
+                  '_',
+                )
+                .join(
+                  ' ',
+                )
+                .toLowerCase()
+                .replace(
+                  /^./,
+                  c =>
+                    c.toUpperCase(),
+                )}
+            </Text>
+          </View>
+        </View>
+
+        <View
+          style={
+            styles.divider
+          }
+        />
+
+        <Row
+          label="Recipient"
+          value={
+            item.recipientName
+          }
+        />
+
+        <Row
+          label="When"
+          value={formatDateTime(
+            item.session
+              .scheduledStartAt,
+          )}
+        />
+
+        {item.locationLabel ? (
+          <Row
+            label="Location"
+            value={
+              item.locationLabel
+            }
+          />
+        ) : null}
+
+        <View
+          style={
+            styles.openRow
+          }
+        >
+          <Text
+            style={
+              styles.openText
+            }
+          >
+            Open contract
+          </Text>
+
+          <Text
+            style={
+              styles.chevron
+            }
+          >
+            ›
+          </Text>
+        </View>
+      </Pressable>
+    );
+  }
+
+  function AssignmentCard({
+    assignment,
+    completed = false,
+  }: {
+    assignment: CaretakerAssignment;
+    completed?: boolean;
+  }) {
+    const booking = assignment.booking;
+    const jobSession = booking.session;
+
+    return (
+      <Pressable
+        key={assignment.id}
+        disabled={!jobSession}
+        onPress={() => openAssignment(assignment)}
+        style={({ pressed }) => [
+          styles.card,
+          pressed && styles.pressed,
+        ]}
+      >
+        <View style={styles.cardHeader}>
+          <View style={styles.flex}>
+            <Text style={styles.service}>
+              {serviceLabel(booking.serviceType)}
+            </Text>
+            <Text style={styles.reference}>
+              {booking.publicCode}
+            </Text>
+          </View>
+
+          <View style={styles.statusPill}>
+            <Text style={styles.statusText}>
+              {completed
+                ? 'Completed'
+                : jobSession
+                  ? statusLabel(jobSession.status)
+                  : 'Confirmed'}
+            </Text>
+          </View>
+        </View>
+
+        <View style={styles.divider} />
+
+        <Row
+          label="Client"
+          value={[
+            booking.client.firstName,
+            booking.client.lastName,
+          ].filter(Boolean).join(' ')}
+        />
+
+        <Row
+          label={completed ? 'Care date' : 'When'}
+          value={formatDateTime(assignment.scheduledStartAt)}
+        />
+
+        <Row
+          label="Location"
+          value={
+            booking.serviceLocation.label ||
+            booking.serviceLocation.addressText
+          }
+        />
+
+        {jobSession ? (
+          <View style={styles.openRow}>
+            <Text style={styles.openText}>
+              {completed ? 'View care history' : 'Open assignment'}
+            </Text>
+            <Text style={styles.chevron}>›</Text>
+          </View>
+        ) : (
+          <Text style={styles.sessionMissing}>
+            Session is being prepared.
+          </Text>
+        )}
+      </Pressable>
+    );
+  }
+
   return (
     <SafeAreaView style={styles.safe}>
-      <ScrollView
-        contentContainerStyle={styles.screen}
-      >
+      <ScrollView contentContainerStyle={styles.screen}>
         <View style={styles.headerCopy}>
           <Text style={styles.eyebrow}>YOUR WORK</Text>
-          <Text style={styles.title}>Schedule</Text>
+          <Text style={styles.title}>Activity</Text>
           <Text style={styles.subtitle}>
-            Confirmed and upcoming care assignments
+            Upcoming and completed care
           </Text>
         </View>
 
         {loading ? (
           <View style={styles.center}>
-            <ActivityIndicator
-              color={theme.colors.primary}
-            />
-
+            <ActivityIndicator color={theme.colors.primary} />
             <Text style={styles.loadingText}>
-              Loading your schedule…
+              Loading your activity…
             </Text>
           </View>
         ) : null}
 
         {error ? (
           <View style={styles.errorBox}>
-            <Text style={styles.errorText}>
-              {error}
-            </Text>
-
-            <Pressable
-              onPress={() => void load()}
-            >
-              <Text style={styles.retry}>
-                Try again
-              </Text>
+            <Text style={styles.errorText}>{error}</Text>
+            <Pressable onPress={() => void load()}>
+              <Text style={styles.retry}>Try again</Text>
             </Pressable>
           </View>
         ) : null}
 
-        {!loading &&
-        !error &&
-        assignments.length === 0 ? (
-          <View style={styles.empty}>
-            <Text style={styles.mark}>
-              ◷
-            </Text>
+        {!loading && !error ? (
+          <>
+            <View style={styles.scheduleSummary}>
+              <Text style={styles.scheduleSummaryValue}>
+                {upcomingAssignments.length +
+                  upcomingContractSessions.length}
+              </Text>
+              <Text style={styles.scheduleSummaryText}>
+                upcoming care item{upcomingAssignments.length +
+                  upcomingContractSessions.length === 1 ? '' : 's'}
+              </Text>
+            </View>
 
-            <Text style={styles.emptyTitle}>
-              Your schedule is clear
-            </Text>
+            <Text style={styles.eyebrow}>RECURRING CONTRACT CARE</Text>
+            <Text style={styles.title}>Contract schedule</Text>
 
-            <Text style={styles.emptyBody}>
-              Confirmed assignments and
-              contract sessions will appear
-              here.
-            </Text>
-          </View>
-        ) : null}
-
-        {!loading && !error && assignments.length > 0 ? (
-          <View style={styles.scheduleSummary}>
-            <Text style={styles.scheduleSummaryValue}>{assignments.length}</Text>
-            <Text style={styles.scheduleSummaryText}>
-              confirmed assignment{assignments.length === 1 ? '' : 's'}
-            </Text>
-          </View>
-        ) : null}
-
-        {assignments.map(
-          (assignment) => {
-            const booking =
-              assignment.booking;
-
-            const jobSession =
-              booking.session;
-
-            return (
-              <Pressable
-                key={assignment.id}
-                disabled={!jobSession}
-                onPress={() =>
-                  openAssignment(
-                    assignment,
-                  )
-                }
-                style={({ pressed }) => [
-                  styles.card,
-                  pressed &&
-                    styles.pressed,
-                ]}
-              >
-                <View
-                  style={
-                    styles.cardHeader
-                  }
-                >
-                  <View style={styles.flex}>
-                    <Text
-                      style={
-                        styles.service
-                      }
-                    >
-                      {serviceLabel(
-                        booking.serviceType,
-                      )}
-                    </Text>
-
-                    <Text
-                      style={
-                        styles.reference
-                      }
-                    >
-                      {booking.publicCode}
-                    </Text>
-                  </View>
-
-                  {jobSession ? (
-                    <View
-                      style={
-                        styles.statusPill
-                      }
-                    >
-                      <Text
-                        style={
-                          styles.statusText
-                        }
-                      >
-                        {statusLabel(
-                          jobSession.status,
-                        )}
-                      </Text>
-                    </View>
-                  ) : null}
-                </View>
-
-                <View
-                  style={styles.divider}
-                />
-
-                <Row
-                  label="Client"
-                  value={[
-                    booking.client
-                      .firstName,
-
-                    booking.client
-                      .lastName,
-                  ]
-                    .filter(Boolean)
-                    .join(' ')}
-                />
-
-                <Row
-                  label="When"
-                  value={formatDateTime(
-                    assignment
-                      .scheduledStartAt,
-                  )}
-                />
-
-                <Row
-                  label="Location"
-                  value={
-                    booking
-                      .serviceLocation
-                      .label ||
-                    booking
-                      .serviceLocation
-                      .addressText
-                  }
-                />
-
-                {jobSession ? (
-                  <View
-                    style={
-                      styles.openRow
+            {upcomingContractSessions.length ===
+            0 ? (
+              <View style={styles.empty}>
+                <Text style={styles.mark}>◷</Text>
+                <Text style={styles.emptyTitle}>
+                  No upcoming contract sessions
+                </Text>
+                <Text style={styles.emptyBody}>
+                  Future recurring care sessions will appear here after a contract is activated.
+                </Text>
+              </View>
+            ) : (
+              upcomingContractSessions.map(
+                item => (
+                  <ContractSessionCard
+                    key={
+                      item.session.id
                     }
-                  >
-                    <Text
-                      style={
-                        styles.openText
-                      }
-                    >
-                      Open assignment
-                    </Text>
-
-                    <Text
-                      style={
-                        styles.chevron
-                      }
-                    >
-                      ›
-                    </Text>
-                  </View>
-                ) : (
-                  <Text
-                    style={
-                      styles.sessionMissing
+                    item={
+                      item
                     }
-                  >
-                    Session is being
-                    prepared.
-                  </Text>
-                )}
-              </Pressable>
-            );
-          },
-        )}
+                  />
+                ),
+              )
+            )}
+
+            <View style={{ height: 22 }} />
+
+            <Text style={styles.eyebrow}>UPCOMING ASSIGNMENTS</Text>
+            <Text style={styles.title}>What’s ahead</Text>
+
+            {upcomingAssignments.length === 0 ? (
+              <View style={styles.empty}>
+                <Text style={styles.mark}>◷</Text>
+                <Text style={styles.emptyTitle}>
+                  No upcoming care
+                </Text>
+                <Text style={styles.emptyBody}>
+                  Confirmed future assignments will appear here.
+                </Text>
+              </View>
+            ) : (
+              upcomingAssignments.map((assignment) => (
+                <AssignmentCard
+                  key={assignment.id}
+                  assignment={assignment}
+                />
+              ))
+            )}
+
+            <View style={{ height: 22 }} />
+
+            <Text style={styles.eyebrow}>CONTRACT CARE HISTORY</Text>
+            <Text style={styles.title}>Recurring history</Text>
+
+            {completedContractSessions.length >
+            0 ? (
+              completedContractSessions.map(
+                item => (
+                  <ContractSessionCard
+                    key={
+                      item.session.id
+                    }
+                    item={
+                      item
+                    }
+                  />
+                ),
+              )
+            ) : (
+              <Text style={styles.loadingText}>
+                Completed or cancelled contract sessions will appear here.
+              </Text>
+            )}
+
+            <View style={{ height: 22 }} />
+
+            <Text style={styles.eyebrow}>COMPLETED CARE</Text>
+            <Text style={styles.title}>Care history</Text>
+
+            {completedAssignments.length === 0 ? (
+              <View style={styles.empty}>
+                <Text style={styles.mark}>✓</Text>
+                <Text style={styles.emptyTitle}>
+                  No completed care yet
+                </Text>
+                <Text style={styles.emptyBody}>
+                  Finished care assignments will appear here.
+                </Text>
+              </View>
+            ) : (
+              completedAssignments.map((assignment) => (
+                <AssignmentCard
+                  key={assignment.id}
+                  assignment={assignment}
+                  completed
+                />
+              ))
+            )}
+          </>
+        ) : null}
       </ScrollView>
     </SafeAreaView>
   );
@@ -388,15 +681,29 @@ function statusLabel(
 function formatDateTime(
   value: string,
 ) {
-  return new Date(value).toLocaleString(
-    [],
+  return new Intl.DateTimeFormat(
+    'en-UG',
     {
-      weekday: 'short',
-      month: 'short',
-      day: 'numeric',
-      hour: 'numeric',
-      minute: '2-digit',
+      timeZone:
+        'Africa/Kampala',
+
+      weekday:
+        'short',
+
+      month:
+        'short',
+
+      day:
+        'numeric',
+
+      hour:
+        'numeric',
+
+      minute:
+        '2-digit',
     },
+  ).format(
+    new Date(value),
   );
 }
 

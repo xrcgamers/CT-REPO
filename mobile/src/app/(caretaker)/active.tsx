@@ -51,10 +51,8 @@ import {
 
 import { mobileTheme as theme } from '@/design';
 import { getUserErrorMessage } from '@/lib/user-error';
-import {
-  confirmSessionPhysicalPaymentReceived,
-} from '@/lib/finance-api';
 import { reportSessionIncident } from '@/lib/safety-api';
+import { confirmSessionPhysicalPaymentReceived } from '@/lib/finance-api';
 
 const ACTIVE_STATUSES = [
   'UPCOMING',
@@ -487,6 +485,41 @@ export default function CareTakerActiveScreen() {
     }
   }
 
+  async function confirmPaymentReceived() {
+    if (!authSession?.accessToken || !liveSession || busy) return;
+
+    const amount =
+      liveSession.billing?.expectedAmount;
+
+    if (!amount || amount <= 0) {
+      setError(
+        'The payment amount is not available yet. Refresh the session or contact CareTake support.',
+      );
+      return;
+    }
+
+    try {
+      setBusy(true);
+      setError(null);
+
+      await confirmSessionPhysicalPaymentReceived(
+        liveSession.id,
+        amount,
+      );
+
+      await load();
+    } catch (e: unknown) {
+      setError(
+        getUserErrorMessage(
+          e,
+          'We could not confirm the client payment. Check that you received the full amount and try again.',
+        ),
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function finish() {
     if (
       !authSession?.accessToken ||
@@ -519,25 +552,6 @@ export default function CareTakerActiveScreen() {
       setError(
         getUserErrorMessage(e, 'We could not submit your completion report. Please try again.'),
       );
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function confirmPaymentReceived() {
-    if (!liveSession || busy) return;
-    const expected = Number(liveSession.booking.pricingSnapshot?.finalAmount ?? 0);
-    if (!Number.isFinite(expected) || expected <= 0) {
-      setError('The confirmed payment amount is not available. Please try again shortly.');
-      return;
-    }
-    try {
-      setBusy(true);
-      setError(null);
-      await confirmSessionPhysicalPaymentReceived(liveSession.id, expected);
-      await load();
-    } catch (e: unknown) {
-      setError(getUserErrorMessage(e, 'We could not confirm the payment received. Please try again.'));
     } finally {
       setBusy(false);
     }
@@ -604,11 +618,11 @@ export default function CareTakerActiveScreen() {
         <View style={styles.activeHeader}>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="Back to CareTake"
+            accessibilityLabel="Back to Care"
             onPress={() => router.replace('/(caretaker)/caretake')}
             style={styles.backButton}
           >
-            <Text style={styles.backButtonText}>‹ CareTake</Text>
+            <Text style={styles.backButtonText}>‹ Care</Text>
           </Pressable>
           <View style={styles.activeHeaderCopy}>
             <Text style={styles.title}>Active Care</Text>
@@ -619,6 +633,38 @@ export default function CareTakerActiveScreen() {
           </View>
         </View>
 
+        <View style={styles.careDetailsCard}>
+          <Text style={styles.careDetailsEyebrow}>CARE DETAILS</Text>
+          <Text style={styles.careDetailsTitle}>
+            {careServiceLabel(liveSession.booking.serviceType)}
+          </Text>
+          <Text style={styles.careDetailsLine}>
+            Requested: {careDurationLabel(liveSession)} · estimate basis
+          </Text>
+          {liveSession.actualWorkedSeconds != null ? (
+            <>
+              <Text style={styles.careDetailsLine}>
+                Actual care: {durationFromSeconds(liveSession.actualWorkedSeconds)} · final charge basis
+              </Text>
+              {liveSession.billing?.expectedAmount != null ? (
+                <Text style={styles.careDetailsLine}>
+                  Final client amount: {formatMoney(
+                    liveSession.billing.expectedAmount,
+                    liveSession.billing.currency,
+                  )}
+                </Text>
+              ) : null}
+            </>
+          ) : liveSession.startedAt ? (
+            <Text style={styles.careDetailsLine}>Actual care: in progress</Text>
+          ) : null}
+          <Text style={styles.careDetailsLine}>{formatDateTime(liveSession.scheduledStartAt)}</Text>
+          <Text style={styles.careDetailsLine}>{location.label || location.addressText}</Text>
+          {liveSession.booking.publicCode ? (
+            <Text style={styles.careDetailsCode}>{liveSession.booking.publicCode}</Text>
+          ) : null}
+        </View>
+
         {error ? (
           <View style={styles.errorBox}>
             <Text style={styles.error}>
@@ -627,78 +673,122 @@ export default function CareTakerActiveScreen() {
           </View>
         ) : null}
 
-        <View style={styles.mapCard}>
-          <View style={styles.mapPreview}>
-            <View style={styles.destinationPin}>
-              <Text
-                style={
-                  styles.destinationPinText
-                }
-              >
-                ●
+        {['UPCOMING', 'CT_EN_ROUTE'].includes(liveSession.status) ? (
+          <>
+          <View style={styles.mapCard}>
+            <View style={styles.mapPreview}>
+              <View style={styles.destinationPin}>
+                <Text
+                  style={
+                    styles.destinationPinText
+                  }
+                >
+                  ●
+                </Text>
+              </View>
+  
+              <Text style={styles.mapTitle}>
+                Service location
+              </Text>
+  
+              <Text style={styles.mapAddress}>
+                {location.label ||
+                  location.addressText}
+              </Text>
+  
+              <Text style={styles.mapPrivacy}>
+                This is the confirmed care location for this assignment.
               </Text>
             </View>
-
-            <Text style={styles.mapTitle}>
-              Service location
-            </Text>
-
-            <Text style={styles.mapAddress}>
-              {location.label ||
-                location.addressText}
-            </Text>
-
-            <Text style={styles.mapPrivacy}>
-              This is the confirmed care location for this assignment.
+  
+            <Pressable
+              onPress={() =>
+                void openDirections()
+              }
+              style={styles.directionsButton}
+            >
+              <Text
+                style={
+                  styles.directionsText
+                }
+              >
+                Directions
+              </Text>
+            </Pressable>
+          </View>
+  
+          <View style={styles.infoBox}>
+            <Text style={styles.infoTitle}>Navigate to the client</Text>
+            <Text style={styles.infoBody}>
+              Use Directions to open the exact confirmed care location in Google Maps.
             </Text>
           </View>
-
-          <Pressable
-            onPress={() =>
-              void openDirections()
-            }
-            style={styles.directionsButton}
-          >
-            <Text
-              style={
-                styles.directionsText
+  
+          <View style={styles.detailsCard}>
+            <Row
+              label="Starts"
+              value={formatDateTime(
+                liveSession
+                  .scheduledStartAt,
+              )}
+            />
+  
+            <Row
+              label="Ends"
+              value={formatDateTime(
+                liveSession
+                  .scheduledEndAt,
+              )}
+            />
+  
+            <Row
+              label="Location"
+              value={
+                location.addressText
               }
-            >
-              Directions
-            </Text>
-          </Pressable>
-        </View>
+            />
+          </View>
+  
+  
+          </>
+        ) : null}
+
+        {['CT_ARRIVED', 'IN_PROGRESS', 'COMPLETION_REQUESTED', 'COMPLETION_CONFIRMED'].includes(liveSession.status) ? (
+          <View style={styles.detailsCard}>
+            <Row
+              label="Location"
+              value={location.addressText}
+            />
+          </View>
+        ) : null}
 
         <View style={styles.infoBox}>
-          <Text style={styles.infoTitle}>Navigate to the client</Text>
-          <Text style={styles.infoBody}>
-            Use Directions to open the exact confirmed care location in Google Maps.
+          <Text style={styles.infoTitle}>
+            {liveSession.status === 'UPCOMING'
+              ? 'Ready to travel'
+              : liveSession.status === 'CT_EN_ROUTE'
+                ? 'Travel to the client'
+                : liveSession.status === 'CT_ARRIVED'
+                  ? 'Verify with the client'
+                  : liveSession.status === 'IN_PROGRESS'
+                    ? 'Care is in progress'
+                    : liveSession.status === 'COMPLETION_REQUESTED'
+                      ? 'Care report submitted'
+                      : 'Care completed'}
           </Text>
-        </View>
-
-        <View style={styles.detailsCard}>
-          <Row
-            label="Starts"
-            value={formatDateTime(
-              liveSession
-                .scheduledStartAt,
-            )}
-          />
-
-          <Row
-            label="Ends"
-            value={formatDateTime(
-              liveSession
-                .scheduledEndAt,
-            )}
-          />
-
-          <Row
-            label="Location"
-            value={
-              location.addressText
-            }
-          />
+          <Text style={styles.infoBody}>
+            {liveSession.status === 'UPCOMING'
+              ? 'Paid care time has not started. Tap On My Way when you begin travelling.'
+              : liveSession.status === 'CT_EN_ROUTE'
+                ? 'Travel time does not consume the client’s paid care time. Confirm arrival at the care location.'
+                : liveSession.status === 'CT_ARRIVED'
+                  ? 'Paid care starts only after the client’s 4-digit verification code is confirmed.'
+                  : liveSession.status === 'IN_PROGRESS'
+                    ? 'Paid care is active. Work through the agreed activities and record anything that cannot be completed.'
+                    : liveSession.status === 'COMPLETION_REQUESTED'
+                      ? 'The actual end time has been recorded. Waiting for client confirmation or automatic confirmation.'
+                      : 'Completion is confirmed.'}
+          </Text>
         </View>
 
         {liveSession.status ===
@@ -861,13 +951,13 @@ export default function CareTakerActiveScreen() {
               </Text>
 
               <Text style={styles.timer}>
-                {bookedTimeRemaining(liveSession.scheduledEndAt)}
+                {elapsedCareTime(liveSession.startedAt)}
               </Text>
 
               <Text style={styles.timerCaption}>
                 {new Date(liveSession.scheduledEndAt).getTime() <= Date.now()
                   ? 'Booked time ended. Care continues until completion is confirmed.'
-                  : `Booked until ${formatTime(liveSession.scheduledEndAt)}`}
+                  : `${bookedTimeRemaining(liveSession.scheduledEndAt)} remaining · booked until ${formatTime(liveSession.scheduledEndAt)}`}
               </Text>
             </View>
 
@@ -1010,7 +1100,7 @@ export default function CareTakerActiveScreen() {
             ) : null}
 
             <View style={styles.reportBox}>
-              <Text style={styles.infoTitle}>CareTaker report</Text>
+              <Text style={styles.infoTitle}>Caretaker report</Text>
               <Text style={styles.infoBody}>
                 Complete or mark every activity you could not perform before submitting your care report. The actual end time is recorded when you submit it.
               </Text>
@@ -1073,23 +1163,36 @@ export default function CareTakerActiveScreen() {
         ) : null}
 
         {liveSession.status === 'COMPLETION_CONFIRMED' ? (
-          <View style={styles.infoBox}>
-            <Text style={styles.infoTitle}>Payment</Text>
-            <Text style={styles.infoBody}>
-              Collect the full confirmed amount directly from the client. Tap Payment Received only after you physically receive the payment.
+          <View style={styles.paymentCard}>
+            <Text style={styles.infoTitle}>Confirm client payment</Text>
+            <Text style={styles.paymentAmount}>
+              {liveSession.billing?.expectedAmount != null
+                ? formatMoney(
+                    liveSession.billing.expectedAmount,
+                    liveSession.billing.currency,
+                  )
+                : 'Final amount unavailable'}
             </Text>
             <Text style={styles.infoBody}>
-              Confirmed amount: {liveSession.booking.pricingSnapshot?.currency ?? 'UGX'} {Number(liveSession.booking.pricingSnapshot?.finalAmount ?? 0).toLocaleString()}
+              Care is complete. Receive the full amount directly from the client before confirming below.
+              CareTake will then record your earning and calculate the CareTake fee separately.
             </Text>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="Confirm physical payment received"
+              accessibilityLabel="Confirm full client payment received"
               disabled={busy}
               onPress={() => void confirmPaymentReceived()}
               style={[styles.primary, busy && styles.disabled]}
             >
-              <Text style={styles.primaryText}>Payment Received</Text>
+              {busy ? (
+                <ActivityIndicator color={theme.colors.background} />
+              ) : (
+                <Text style={styles.primaryText}>I Received the Full Payment</Text>
+              )}
             </Pressable>
+            <Text style={styles.paymentNote}>
+              Do not confirm until the money has actually been received.
+            </Text>
           </View>
         ) : null}
 
@@ -1201,6 +1304,39 @@ function activityLabel(
   }
 }
 
+function durationFromSeconds(seconds: number) {
+  const total = Math.max(0, Math.ceil(seconds / 60));
+  const h = Math.floor(total / 60);
+  const m = total % 60;
+  return h ? `${h}h ${m}m` : `${m} min`;
+}
+
+function careServiceLabel(value?: string | null) {
+  if (!value) return 'Care';
+  return value.toLowerCase().split('_')
+    .map(part => part.charAt(0).toUpperCase() + part.slice(1)).join(' ');
+}
+
+function careDurationLabel(session: MobileSession) {
+  const explicit = Number(session.booking.pricingSnapshot?.durationMinutes);
+  const minutes = Number.isFinite(explicit) && explicit > 0
+    ? explicit
+    : Math.max(0, Math.round(
+        (new Date(session.scheduledEndAt).getTime() - new Date(session.scheduledStartAt).getTime()) / 60000,
+      ));
+  if (!minutes) return 'Duration pending';
+  if (minutes % 60 === 0) {
+    const hours = minutes / 60;
+    return `${hours} ${hours === 1 ? 'hour' : 'hours'}`;
+  }
+  const h = Math.floor(minutes / 60), m = minutes % 60;
+  return h ? `${h}h ${m}m` : `${m} min`;
+}
+
+function formatMoney(amount: number, currency = 'UGX') {
+  return `${currency} ${Math.round(amount).toLocaleString()}`;
+}
+
 function formatDateTime(
   value: string,
 ) {
@@ -1224,6 +1360,30 @@ function formatTime(
       hour: 'numeric',
       minute: '2-digit',
     });
+}
+
+function elapsedCareTime(startedAt?: string | null) {
+  if (!startedAt) {
+    return '00:00:00';
+  }
+
+  const startMs = new Date(startedAt).getTime();
+  if (!Number.isFinite(startMs)) {
+    return '00:00:00';
+  }
+
+  const elapsedSeconds = Math.max(
+    0,
+    Math.floor((Date.now() - startMs) / 1000),
+  );
+
+  const hours = Math.floor(elapsedSeconds / 3600);
+  const minutes = Math.floor((elapsedSeconds % 3600) / 60);
+  const seconds = elapsedSeconds % 60;
+
+  return [hours, minutes, seconds]
+    .map(value => String(value).padStart(2, '0'))
+    .join(':');
 }
 
 function bookedTimeRemaining(scheduledEndAt: string) {
@@ -1352,6 +1512,19 @@ const styles = StyleSheet.create({
     color: theme.colors.textSecondary,
     textAlign: 'center',
   },
+
+  careDetailsCard: {
+    marginTop: 16,
+    padding: 16,
+    borderRadius: 18,
+    backgroundColor: theme.colors.primarySoft,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+  },
+  careDetailsEyebrow: {...careTypography.label, color: theme.colors.primary},
+  careDetailsTitle: {...careTypography.headline, marginTop: 5, color: theme.colors.text},
+  careDetailsLine: {...careTypography.body, marginTop: 4, color: theme.colors.textSecondary},
+  careDetailsCode: {...careTypography.caption, marginTop: 7, color: theme.colors.textSecondary},
 
   errorBox: {
     marginTop: 16,
@@ -1606,6 +1779,27 @@ const styles = StyleSheet.create({
   infoBody: {
     ...careTypography.body,
     marginTop: 6,
+    color: theme.colors.textSecondary,
+  },
+
+  paymentCard: {
+    marginTop: 16,
+    padding: 18,
+    borderRadius: 20,
+    backgroundColor: theme.colors.successSoft,
+    borderWidth: 1,
+    borderColor: theme.colors.success,
+  },
+
+  paymentAmount: {
+    ...careTypography.headline,
+    marginTop: 10,
+    color: theme.colors.text,
+  },
+
+  paymentNote: {
+    ...careTypography.caption,
+    marginTop: 10,
     color: theme.colors.textSecondary,
   },
 

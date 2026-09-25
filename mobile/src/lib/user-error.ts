@@ -160,6 +160,10 @@ export function getUserErrorMessage(
         : null);
     if (code && COPY[code]) return COPY[code];
 
+    if (error.status === 401) {
+      return 'Your session has expired. Please sign in again.';
+    }
+
     if (Array.isArray(body?.message)) {
       const first = body?.message.find(
         (item): item is string => typeof item === 'string' && Boolean(item.trim()),
@@ -173,10 +177,6 @@ export function getUserErrorMessage(
 
     if (error.status === 0) {
       return 'Could not reach CareTake. Check your internet connection and try again.';
-    }
-
-    if (error.status === 401) {
-      return 'Your session has expired. Please sign in again.';
     }
   }
 

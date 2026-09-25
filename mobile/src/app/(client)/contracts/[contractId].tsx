@@ -28,9 +28,7 @@ import {
   View,
 } from 'react-native';
 
-import {
-  mobileTheme as theme,
-} from '@/features/mobile/ui/theme';
+import { useCaretakeTheme } from '@/hooks/use-caretake-theme';
 
 import {
   cancelClientContract,
@@ -261,6 +259,8 @@ function isTerminalSession(
 }
 
 export default function ClientContractDetailScreen() {
+  const theme = useCaretakeTheme();
+  const styles = createStyles(theme);
   const params =
     useLocalSearchParams<{
       contractId?:
@@ -1082,6 +1082,33 @@ export default function ClientContractDetailScreen() {
         <Section
           title="Care dates"
         >
+          {contract.status ===
+          'ACTIVE' ? (
+            <Pressable
+              onPress={() =>
+                router.push({
+                  pathname:
+                    '/(client)/contracts/[contractId]/manage-schedule',
+
+                  params: {
+                    contractId:
+                      contract.id,
+                  },
+                })
+              }
+              style={
+                styles.sessionSecondary
+              }
+            >
+              <Text
+                style={
+                  styles.sessionSecondaryText
+                }
+              >
+                Manage schedule
+              </Text>
+            </Pressable>
+          ) : null}
           {sessions.length ===
           0 ? (
             <Text
@@ -1513,6 +1540,8 @@ function ContractSessionCard({
   onTimeChange:
     () => void;
 }) {
+  const theme = useCaretakeTheme();
+  const styles = createStyles(theme);
   const terminal =
     isTerminalSession(
       session.status,
@@ -1692,6 +1721,8 @@ function Section({
   title: string;
   children: ReactNode;
 }) {
+  const theme = useCaretakeTheme();
+  const styles = createStyles(theme);
   return (
     <View
       style={
@@ -1718,6 +1749,8 @@ function Row({
   label: string;
   value: string;
 }) {
+  const theme = useCaretakeTheme();
+  const styles = createStyles(theme);
   return (
     <View
       style={
@@ -1743,8 +1776,7 @@ function Row({
   );
 }
 
-const styles =
-  StyleSheet.create({
+function createStyles(theme: ReturnType<typeof useCaretakeTheme>) { return StyleSheet.create({
     screen: {
       flex: 1,
       backgroundColor:
@@ -2044,7 +2076,7 @@ const styles =
 
     dangerText: {
     ...careTypography.body,
-      color: '#FFFFFF',
+      color: theme.colors.textInverse,
     },
 
     cancelCard: {
@@ -2102,7 +2134,7 @@ const styles =
       padding: 13,
       borderRadius: 14,
       backgroundColor:
-        '#FFF0F2',
+        theme.colors.surface,
       borderWidth: 1,
       borderColor:
         theme.colors.danger,
@@ -2139,7 +2171,7 @@ const styles =
 
     primaryText: {
     ...careTypography.button,
-      color: '#FFFFFF',
+      color: theme.colors.textInverse,
     },
 
     modalBackdrop: {
@@ -2265,7 +2297,7 @@ const styles =
 
     modalActionText: {
     ...careTypography.button,
-      color: '#FFFFFF',
+      color: theme.colors.textInverse,
     },
 
     modalCancel: {
@@ -2288,4 +2320,4 @@ const styles =
     disabled: {
       opacity: 0.5,
     },
-  });
+  }); }

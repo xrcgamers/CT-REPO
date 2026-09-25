@@ -96,6 +96,21 @@ export class FinanceSettlementRulesDto {
 
   @IsBoolean()
   restrictMatchingWhenOverdue: boolean;
+
+  /**
+   * Number of calendar days after a contract billing period
+   * becomes payable before the client payment is considered due.
+   *
+   * 0 = due immediately when the weekly bill closes.
+   *
+   * The billing week itself remains a CareTake business invariant:
+   * Monday through Sunday in Africa/Kampala.
+   */
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(30)
+  contractClientPaymentDueDays?: number;
 }
 
 /*

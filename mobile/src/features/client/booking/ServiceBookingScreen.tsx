@@ -1,6 +1,15 @@
-import { typography as careTypography } from '@/design/typography';
-import { router, useLocalSearchParams } from 'expo-router';
-import { useEffect, useMemo, useState } from 'react';
+import { useCaretakeTheme } from '@/hooks/use-caretake-theme';
+import {
+  Alert } from 'react-native';
+import {
+  typography as careTypography } from '@/design/typography';
+import { router,
+  useLocalSearchParams } from 'expo-router';
+import { useEffect,
+  useMemo,
+  useState,
+  useRef,
+} from 'react';
 import {
   ActivityIndicator,
   BackHandler,
@@ -20,9 +29,11 @@ import {
   confirmBooking,
   createBooking,
   requoteBooking,
+  updateScheduledBooking,
   createCareRecipient,
   createServiceLocation,
   getActivePricingPolicy,
+  listCareRecipients,
   updateCareRecipient,
   updateServiceLocation,
 } from '@/lib/booking-api';
@@ -35,7 +46,6 @@ import {
 
 import { ACTIVITIES, serviceFor } from '../services';
 import { AppSymbol } from '../ui/AppSymbol';
-import { mobileTheme as clientTheme } from '@/design';
 import { GoogleJobLocationPicker } from '@/features/client/location/GoogleJobLocationPicker';
 import { CaretakerDiscoveryStep } from '@/features/caretaker-discovery/CaretakerDiscoveryStep';
 import { CareWorkspaceSheet } from '@/components/care/CareWorkspaceSheet';
@@ -79,9 +89,15 @@ function formatHours(hours: number) {
 
 export function ServiceBookingScreen({
   serviceType,
+  editBookingId,
 }: {
   serviceType: DraftServiceType;
+  editBookingId?: string;
 }) {
+  const clientTheme = useCaretakeTheme();
+  const styles = createStyles(clientTheme);
+  const cancellingRef = useRef(false);
+
   const params = useLocalSearchParams<{
     draftId?: string;
     mode?: string;
@@ -211,6 +227,8 @@ export function ServiceBookingScreen({
   const [submitting, setSubmitting] =
     useState(false);
 
+  const [knownRecipients, setKnownRecipients] = useState<Array<{ id: string; firstName: string; lastName?: string | null }>>([]);
+
   const [error, setError] =
     useState('');
 
@@ -268,7 +286,7 @@ export function ServiceBookingScreen({
    * ServiceBookingScreen.
    */
   useEffect(() => {
-    if (draftId) {
+    if (draftId || cancellingRef.current) {
       return;
     }
 
@@ -292,6 +310,54 @@ export function ServiceBookingScreen({
     params.preferredCaretakerId,
     updateDraft,
   ]);
+
+  /*
+   * Existing care recipients are identity records. Booking should select/reuse
+   * them rather than silently creating a second person with the same name.
+   */
+  useEffect(() => {
+    let cancelled = false;
+
+    if (!session?.accessToken) {
+      setKnownRecipients([]);
+      return () => { cancelled = true; };
+    }
+
+    void listCareRecipients(session.accessToken)
+      .then(response => {
+        if (!cancelled) {
+          setKnownRecipients((response.data ?? []).filter(item => item.isActive));
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setKnownRecipients([]);
+      });
+
+    return () => { cancelled = true; };
+  }, [session?.accessToken]);
+
+  function recipientDisplayName(item: { firstName: string; lastName?: string | null }) {
+    return [item.firstName, item.lastName].filter(Boolean).join(' ').trim();
+  }
+
+  function normalizedRecipientName(value: string) {
+    return value.trim().replace(/\\s+/g, ' ').toLocaleLowerCase();
+  }
+
+  function findExistingRecipientByName(value: string) {
+    const normalized = normalizedRecipientName(value);
+    if (!normalized) return null;
+
+    const fullMatches = knownRecipients.filter(
+      item => normalizedRecipientName(recipientDisplayName(item)) === normalized,
+    );
+    if (fullMatches.length === 1) return fullMatches[0];
+
+    const firstNameMatches = knownRecipients.filter(
+      item => normalizedRecipientName(item.firstName) === normalized,
+    );
+    return firstNameMatches.length === 1 ? firstNameMatches[0] : null;
+  }
 
   /*
    * Load the ACTIVE Admin pricing policy.
@@ -511,6 +577,21 @@ export function ServiceBookingScreen({
     step,
     updateDraft,
   ]);
+
+  function cancelOrderAndReturnToCare() {
+    cancellingRef.current = true;
+
+    if (draftId) {
+      removeDraft(draftId);
+    }
+
+    router.replace({
+      pathname: '/(client)/care' as any,
+      params: { cancelled: '1' },
+    });
+  }
+
+
 
   function leave() {
     if (draftId) {
@@ -786,41 +867,28 @@ export function ServiceBookingScreen({
        * update those same records instead of creating
        * duplicates.
        */
-      let nextCareRecipientId =
-        careRecipientId;
+      let nextCareRecipientId = careRecipientId;
 
-      if (nextCareRecipientId) {
-        await updateCareRecipient(
-          session.accessToken,
-          nextCareRecipientId,
-          {
-            firstName:
-              recipientName.trim(),
-          },
-        );
-      } else {
-        const recipient =
-          await createCareRecipient(
+      /*
+       * Never rename an existing CareRecipient as a side effect of booking.
+       * If the draft has no recipient ID, reuse an unambiguous existing
+       * recipient with the same displayed name before creating a new record.
+       */
+      if (!nextCareRecipientId) {
+        const existingRecipient = findExistingRecipientByName(recipientName);
+
+        if (existingRecipient) {
+          nextCareRecipientId = existingRecipient.id;
+        } else {
+          const recipient = await createCareRecipient(
             session.accessToken,
-            {
-              firstName:
-                recipientName.trim(),
-            },
+            { firstName: recipientName.trim() },
           );
-
-        nextCareRecipientId =
-          recipient.data.id;
-
-        setCareRecipientId(
-          nextCareRecipientId,
-        );
-
-        if (draftId) {
-          updateDraft(draftId, {
-            careRecipientId:
-              nextCareRecipientId,
-          });
+          nextCareRecipientId = recipient.data.id;
         }
+
+        setCareRecipientId(nextCareRecipientId);
+        updateDraft(draftId, { careRecipientId: nextCareRecipientId });
       }
 
       let nextServiceLocationId =
@@ -873,6 +941,28 @@ export function ServiceBookingScreen({
         mode === 'NOW'
           ? new Date().toISOString()
           : scheduledAt.toISOString();
+
+      if (editBookingId) {
+        if (mode !== 'SCHEDULED') {
+          setError('Rescheduling requires a scheduled start time.');
+          return;
+        }
+
+        await updateScheduledBooking(
+          session.accessToken,
+          editBookingId,
+          requestedStartAt,
+        );
+
+        if (draftId) {
+          removeDraft(draftId);
+        }
+
+        router.replace(
+          `/(client)/booking/${editBookingId}` as any,
+        );
+        return;
+      }
 
       /*
        * IMPORTANT:
@@ -1048,10 +1138,51 @@ export function ServiceBookingScreen({
       <View style={styles.context}>
         <View style={styles.contextTop}>
           <Pressable
-            onPress={leave}
-            style={styles.back}
+            accessibilityRole="button"
+            accessibilityLabel="Cancel care"
+            onPress={() => {
+              if (Platform.OS === 'web') {
+                const webConfirm = (
+                  globalThis as typeof globalThis & {
+                    confirm?: (message: string) => boolean;
+                  }
+                ).confirm;
+
+                const confirmed =
+                  typeof webConfirm === 'function'
+                    ? webConfirm(
+                        'Cancel this care request? Your current booking workspace will be discarded.',
+                      )
+                    : true;
+
+                if (confirmed) {
+                  cancelOrderAndReturnToCare();
+                }
+
+                return;
+              }
+
+              Alert.alert(
+                'Cancel this care request?',
+                'Your current booking workspace will be discarded.',
+                [
+                  {
+                    text: 'Keep booking',
+                    style: 'cancel',
+                  },
+                  {
+                    text: 'Cancel care',
+                    style: 'destructive',
+                    onPress: cancelOrderAndReturnToCare,
+                  },
+                ],
+              );
+            }}
+            style={styles.cancelOrder}
           >
-            <Text style={styles.backText}>‹</Text>
+            <Text style={styles.cancelOrderText}>
+              Cancel care
+            </Text>
           </Pressable>
 
           <View style={styles.contextCopy}>
@@ -1093,11 +1224,43 @@ export function ServiceBookingScreen({
             title="Who needs care?"
             subtitle="Tell us who this session is for."
           >
+            {knownRecipients.length ? (
+              <View style={styles.recipientChoices}>
+                {knownRecipients.map(item => {
+                  const displayName = recipientDisplayName(item);
+                  const selected = careRecipientId === item.id;
+                  return (
+                    <Pressable
+                      key={item.id}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected }}
+                      onPress={() => {
+                        setRecipientName(displayName);
+                        setCareRecipientId(item.id);
+                        setQuotedBookingId(null);
+                        setQuote(null);
+                        setError('');
+                      }}
+                      style={[styles.recipientChoice, selected && styles.recipientChoiceActive]}
+                    >
+                      <Text style={[styles.recipientChoiceText, selected && styles.recipientChoiceTextActive]}>
+                        {displayName}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            ) : null}
+
             <TextInput
               value={recipientName}
-              onChangeText={
-                setRecipientName
-              }
+              onChangeText={value => {
+                setRecipientName(value);
+                const match = findExistingRecipientByName(value);
+                setCareRecipientId(match?.id ?? null);
+                setQuotedBookingId(null);
+                setQuote(null);
+              }}
               placeholder="Recipient name"
               placeholderTextColor={
                 clientTheme.colors
@@ -1281,13 +1444,7 @@ export function ServiceBookingScreen({
                     styles.helperText
                   }
                 >
-                  Minimum booking:{' '}
-                  {formatHours(
-                    minimumBookingHours,
-                  )}
-                  . For a 9-hour
-                  booking, the 9th hour
-                  is free.
+                  Minimum booking: {formatHours(minimumBookingHours)}. This is also the minimum care-charge basis: if care ends earlier, the care charge still uses at least the minimum duration. If care runs longer, the final care charge uses actual worked time. For a 9-hour booking, the 9th hour is free.
                 </Text>
 
                 <View
@@ -1799,7 +1956,7 @@ export function ServiceBookingScreen({
         >
           {submitting ? (
             <ActivityIndicator
-              color="#fff"
+              color={clientTheme.colors.textInverse}
             />
           ) : (
             <Text
@@ -1829,6 +1986,8 @@ function Section({
   subtitle: string;
   children: React.ReactNode;
 }) {
+  const clientTheme = useCaretakeTheme();
+  const styles = createStyles(clientTheme);
   return (
     <View>
       <Text
@@ -1857,6 +2016,8 @@ function FieldLabel({
 }: {
   label: string;
 }) {
+  const clientTheme = useCaretakeTheme();
+  const styles = createStyles(clientTheme);
   return (
     <Text
       style={styles.fieldLabel}
@@ -1875,6 +2036,8 @@ function Review({
   value: string;
   onEdit?: () => void;
 }) {
+  const clientTheme = useCaretakeTheme();
+  const styles = createStyles(clientTheme);
   return (
     <View style={styles.review}>
       <View style={styles.reviewTop}>
@@ -1898,7 +2061,7 @@ function Review({
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(clientTheme: ReturnType<typeof useCaretakeTheme>) { return StyleSheet.create({
   helperText: {
     ...careTypography.caption,
     color:
@@ -1907,6 +2070,33 @@ const styles = StyleSheet.create({
     marginTop: 8,
   },
 
+  recipientChoices: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginBottom: 10,
+  },
+  recipientChoice: {
+    minHeight: 42,
+    justifyContent: 'center',
+    paddingHorizontal: 13,
+    borderRadius: clientTheme.radius.pill,
+    borderWidth: 1,
+    borderColor: clientTheme.colors.border,
+    backgroundColor: clientTheme.colors.surface,
+  },
+  recipientChoiceActive: {
+    borderColor: clientTheme.colors.primary,
+    backgroundColor: clientTheme.colors.primarySoft,
+  },
+  recipientChoiceText: {
+    ...careTypography.body,
+    color: clientTheme.colors.text,
+  },
+  recipientChoiceTextActive: {
+    color: clientTheme.colors.primary,
+    fontWeight: '700',
+  },
   pricingLoading: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1988,6 +2178,22 @@ const styles = StyleSheet.create({
       clientTheme.colors.border,
   },
 
+  cancelOrder: {
+    minHeight: 40,
+    paddingHorizontal: 14,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: clientTheme.colors.dangerSoft,
+    borderWidth: 1,
+    borderColor: clientTheme.colors.danger,
+  },
+  cancelOrderText: {
+    ...clientTheme.typography.button,
+    color: clientTheme.colors.danger,
+  },
+
+
   back: {
     width: 40,
     height: 40,
@@ -2015,7 +2221,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     paddingHorizontal: 12,
     paddingVertical: 10,
-    backgroundColor: '#fff',
+    backgroundColor:clientTheme.colors.surface,
   },
 
   progressItem: {
@@ -2030,7 +2236,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor:
-      '#ECECF2',
+      clientTheme.colors.border,
   },
 
   progressDotActive: {
@@ -2047,7 +2253,7 @@ const styles = StyleSheet.create({
   },
 
   progressNumberActive: {
-    color: '#fff',
+    color:clientTheme.colors.textInverse,
   },
 
   progressLabel: {
@@ -2088,7 +2294,7 @@ const styles = StyleSheet.create({
     marginTop: 18,
     padding: 16,
     borderRadius: 22,
-    backgroundColor: '#fff',
+    backgroundColor:clientTheme.colors.surface,
     borderWidth: 1,
     borderColor:
       clientTheme.colors.border,
@@ -2100,7 +2306,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     borderRadius: 14,
     backgroundColor:
-      '#F8F8FB',
+      clientTheme.colors.background,
     borderWidth: 1,
     borderColor:
       clientTheme.colors.border,
@@ -2120,7 +2326,7 @@ const styles = StyleSheet.create({
     padding: 4,
     borderRadius: 14,
     backgroundColor:
-      '#F1F1F6',
+      clientTheme.colors.surfaceMuted,
     marginBottom: 16,
   },
 
@@ -2146,7 +2352,7 @@ const styles = StyleSheet.create({
   },
 
   segmentTextActive: {
-    color: '#fff',
+    color:clientTheme.colors.textInverse,
   },
 
   fieldLabel: {
@@ -2163,7 +2369,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     borderRadius: 14,
     backgroundColor:
-      '#F8F8FB',
+      clientTheme.colors.background,
     borderWidth: 1,
     borderColor:
       clientTheme.colors.border,
@@ -2191,7 +2397,7 @@ const styles = StyleSheet.create({
     minHeight: 42,
     borderRadius: 12,
     backgroundColor:
-      '#F6F6FA',
+      clientTheme.colors.surfaceMuted,
     alignItems: 'center',
     justifyContent: 'center',
     borderWidth: 1,
@@ -2216,7 +2422,7 @@ const styles = StyleSheet.create({
   },
 
   durationTextActive: {
-    color: '#fff',
+    color:clientTheme.colors.textInverse,
   },
 
   locationButton: {
@@ -2254,7 +2460,7 @@ const styles = StyleSheet.create({
     borderRadius: 6,
     borderWidth: 1.5,
     borderColor:
-      '#C8C8D4',
+      clientTheme.colors.border,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -2270,7 +2476,7 @@ const styles = StyleSheet.create({
 
   check: {
     ...careTypography.body,
-    color: '#fff',
+    color:clientTheme.colors.textInverse,
   },
 
   checkLabel: {
@@ -2346,7 +2552,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     gap: 9,
     backgroundColor:
-      'rgba(247,248,252,0.96)',
+      clientTheme.colors.surface,
     borderTopWidth:
       StyleSheet.hairlineWidth,
     borderTopColor:
@@ -2362,7 +2568,7 @@ const styles = StyleSheet.create({
       clientTheme.colors.border,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#fff',
+    backgroundColor:clientTheme.colors.surface,
   },
 
   previousText: {
@@ -2384,6 +2590,6 @@ const styles = StyleSheet.create({
 
   primaryText: {
     ...careTypography.button,
-    color: '#fff',
+    color:clientTheme.colors.textInverse,
   },
-});
+}); }

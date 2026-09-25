@@ -40,6 +40,8 @@ import {
 import {
   RemoveSessionActivityDto,
 } from './dto/remove-session-activity.dto';
+import { CareCircleAuthorizationService } from '../care-circle/care-circle-authorization.service';
+import { CareCircleNotificationService } from '../care-circle/care-circle-notification.service';
 import {
   ActivityPolicyService,
 } from '../activities/activity-policy.service';
@@ -61,6 +63,7 @@ import {
 import {
   SessionQueueService,
 } from './session-queue.service';
+import { calculateActualBookingCharge } from '../finance/actual-booking-charge';
 
 @Injectable()
 export class SessionService {
@@ -74,6 +77,10 @@ export class SessionService {
       ActivityPolicyService,
     private readonly notificationService:
       NotificationService,
+    private readonly careCircleAuthorization:
+      CareCircleAuthorizationService,
+    private readonly careCircleNotifications:
+      CareCircleNotificationService,
   ) {}
 
   async getSession(
@@ -132,28 +139,40 @@ export class SessionService {
       );
     }
 
-    this.assertSessionParticipant(
-      session,
-      userId,
-      role,
-    );
+    if (role === Role.CLIENT) {
+      await this.careCircleAuthorization.requireSessionAccess(
+        userId,
+        sessionId,
+      );
+    } else {
+      this.assertSessionParticipant(
+        session,
+        userId,
+        role,
+      );
+    }
 
     const pricingSnapshot =
   session.booking
     .pricingSnapshot;
 
-const workedMinutes =
-  session.actualWorkedSeconds === null
-    ? null
-    : Math.max(0, Math.ceil(session.actualWorkedSeconds / 60));
+const charge = pricingSnapshot
+  ? calculateActualBookingCharge(
+      pricingSnapshot,
+      session.actualWorkedSeconds,
+    )
+  : null;
 
-const billing = pricingSnapshot
+const billing = pricingSnapshot && charge
   ? {
       currency: pricingSnapshot.currency,
-      workedMinutes,
-      // Ordinary MVP1 bookings are price-snapshot protected. Actual elapsed
-      // time is operational/reporting data and must not silently reprice care.
-      expectedAmount: pricingSnapshot.finalAmount,
+      requestedMinutes: charge.requestedMinutes,
+      workedMinutes: charge.workedMinutes,
+      estimatedAmount: charge.estimatedTotalAmount,
+      estimatedCareAmount: charge.estimatedCareAmount,
+      actualCareAmount: charge.actualCareAmount,
+      clientTransportAmount: charge.clientTransportAmount,
+      expectedAmount: charge.finalAmount,
     }
   : null;
 
@@ -260,6 +279,17 @@ const billing = pricingSnapshot
           return changed;
         },
       );
+
+    // CARE_CIRCLE_EVENT_EN_ROUTE
+    await this.careCircleNotifications.notifyBooking(
+      session.bookingId,
+      {
+        title: 'Caretaker is on the way',
+        body: 'The Caretaker is travelling to the confirmed care location.',
+        referenceType: 'Session',
+        referenceId: session.id,
+      },
+    );
 
     return {
       success: true,
@@ -402,6 +432,17 @@ const billing = pricingSnapshot
           return changed;
         },
       );
+
+    // CARE_CIRCLE_EVENT_ARRIVED
+    await this.careCircleNotifications.notifyBooking(
+      session.bookingId,
+      {
+        title: 'Caretaker has arrived',
+        body: 'The Caretaker has arrived at the confirmed care location.',
+        referenceType: 'Session',
+        referenceId: session.id,
+      },
+    );
 
     return {
       success: true,
@@ -849,6 +890,17 @@ const billing = pricingSnapshot
         },
       );
 
+    // CARE_CIRCLE_EVENT_SESSION_STARTED
+    await this.careCircleNotifications.notifyBooking(
+      session.bookingId,
+      {
+        title: 'Care has started',
+        body: 'The Caretaker verified the start code and care is now in progress.',
+        referenceType: 'Session',
+        referenceId: session.id,
+      },
+    );
+
     return {
       success: true,
       message:
@@ -1000,7 +1052,7 @@ const billing = pricingSnapshot
         body: `${activity.title} was added to the active care session.`,
         referenceType: 'Session',
         referenceId: session.id,
-        actionRequired: true,
+        actionRequired: false,
       });
     }
     return {
@@ -2218,6 +2270,18 @@ const billing = pricingSnapshot
           SESSION_AUTO_COMPLETE_MINUTES,
         );
 
+    // CARE_CIRCLE_EVENT_COMPLETION_REQUESTED
+    await this.careCircleNotifications.notifyBooking(
+      session.bookingId,
+      {
+        title: 'Care completion requested',
+        body: 'The Caretaker has requested confirmation that this care session is complete.',
+        referenceType: 'Session',
+        referenceId: session.id,
+        actionRequired: true,
+      },
+    );
+
     return {
       success: true,
       message:
@@ -2279,6 +2343,18 @@ const billing = pricingSnapshot
         SessionEventType.CLIENT_CONFIRMED_COMPLETION,
         userId,
       );
+
+    // CARE_CIRCLE_EVENT_SESSION_COMPLETED
+    await this.careCircleNotifications.notifyBooking(
+      session.bookingId,
+      {
+        title: 'Care completed',
+        body: 'This Care Circle session has been confirmed complete.',
+        referenceType: 'Session',
+        referenceId: session.id,
+        excludeUserIds: [userId],
+      },
+    );
 
     return {
       success: true,
@@ -2498,7 +2574,34 @@ const billing = pricingSnapshot
       const current = await tx.session.findUnique({ where: { id: sessionId } });
       if (!current) throw new NotFoundException('Session not found');
 
-      if (current.status === SessionStatus.COMPLETION_CONFIRMED) return current;
+      if (current.status === SessionStatus.COMPLETION_CONFIRMED) {
+        await tx.booking.updateMany({
+          where: { id: current.bookingId, status: { not: 'COMPLETED' } },
+          data: { status: 'COMPLETED' },
+        });
+        await tx.contractSession.updateMany({
+          where: { booking: { id: current.bookingId }, status: { not: 'COMPLETED' } },
+          data: { status: 'COMPLETED' },
+        });
+        const completedAssignments = await tx.caretakerAssignment.updateMany({
+          where: {
+            bookingId: current.bookingId,
+            caretakerId: current.caretakerId,
+            status: 'ACTIVE',
+          },
+          data: { status: 'COMPLETED' },
+        });
+        if (completedAssignments.count > 0) {
+          await tx.caretakerProfile.update({
+            where: { id: current.caretakerId },
+            data: {
+              availabilityStatus: 'AVAILABLE',
+              totalJobs: { increment: 1 },
+            },
+          });
+        }
+        return current;
+      }
       if (current.status !== SessionStatus.COMPLETION_REQUESTED) {
         throw new BadRequestException(
           `Session cannot confirm completion from ${current.status}`,
@@ -2531,9 +2634,38 @@ const billing = pricingSnapshot
           status: SessionStatus.COMPLETION_CONFIRMED,
           completionMethod,
           completionConfirmedAt: confirmedAt,
+          completedAt: confirmedAt,
           actualWorkedSeconds,
         },
       });
+
+      // Care completion is authoritative here. Payment/commission settlement is
+      // a separate finance concern and must not keep completed care "active".
+      await tx.booking.update({
+        where: { id: current.bookingId },
+        data: { status: 'COMPLETED' },
+      });
+      await tx.contractSession.updateMany({
+        where: { booking: { id: current.bookingId } },
+        data: { status: 'COMPLETED' },
+      });
+      const completedAssignments = await tx.caretakerAssignment.updateMany({
+        where: {
+          bookingId: current.bookingId,
+          caretakerId: current.caretakerId,
+          status: 'ACTIVE',
+        },
+        data: { status: 'COMPLETED' },
+      });
+      if (completedAssignments.count > 0) {
+        await tx.caretakerProfile.update({
+          where: { id: current.caretakerId },
+          data: {
+            availabilityStatus: 'AVAILABLE',
+            totalJobs: { increment: 1 },
+          },
+        });
+      }
 
       await tx.sessionEvent.create({
         data: {
@@ -2545,7 +2677,7 @@ const billing = pricingSnapshot
             completionMethod,
             actualWorkedSeconds,
             finishRequestedAt: current.finishRequestedAt.toISOString(),
-            awaitingPhysicalPayment: true,
+            careLifecycleCompleted: true,
           },
         },
       });
@@ -2561,7 +2693,7 @@ const billing = pricingSnapshot
         userId: caretaker.userId,
         type: 'SESSION_COMPLETED',
         title: 'Care completion confirmed',
-        body: 'Collect the physical payment, then confirm Payment Received.',
+        body: 'This care session is complete. You can review it in Activity.',
         referenceType: 'Session',
         referenceId: result.id,
         actionRequired: true,
@@ -2651,14 +2783,10 @@ const billing = pricingSnapshot
       );
     }
 
-    if (
-      session.clientId !==
-      userId
-    ) {
-      throw new ForbiddenException(
-        'This session does not belong to you',
-      );
-    }
+    await this.careCircleAuthorization.requireSessionAccess(
+      userId,
+      sessionId,
+    );
 
     return session;
   }

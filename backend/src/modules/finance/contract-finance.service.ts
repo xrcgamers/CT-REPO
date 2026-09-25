@@ -22,9 +22,6 @@ import {
   NotificationService,
 } from '../communications/notification.service';
 import {
-  CONTRACT_COMMISSION_DUE_DAYS,
-} from './contract-finance.constants';
-import {
   ConfirmContractPaymentDto,
 } from './dto/confirm-contract-payment.dto';
 import {
@@ -469,10 +466,15 @@ export class ContractFinanceService {
                 ),
             );
 
+          const settlementDeadlineDays =
+            this.getSettlementDeadlineDays(
+              commissionPolicy.financeSettlementRules,
+            );
+
           const dueAt =
             new Date(
               now.getTime() +
-                CONTRACT_COMMISSION_DUE_DAYS *
+                settlementDeadlineDays *
                   24 *
                   60 *
                   60 *
@@ -800,6 +802,110 @@ export class ContractFinanceService {
     }
 
     throw new ForbiddenException();
+  }
+
+  /**
+   * Caretaker commission payment deadline.
+   *
+   * Controlled by the ACTIVE PricingPolicy.
+   */
+  private getSettlementDeadlineDays(
+    rules: Prisma.JsonValue | null | undefined,
+  ) {
+    const raw =
+      rules &&
+      typeof rules === 'object' &&
+      !Array.isArray(rules)
+        ? rules as Record<string, unknown>
+        : {};
+
+    const configured =
+      Number(
+        raw.settlementDeadlineDays,
+      );
+
+    if (
+      Number.isInteger(configured) &&
+      configured >= 1 &&
+      configured <= 30
+    ) {
+      return configured;
+    }
+
+    /*
+     * Compatibility fallback for pricing policies created
+     * before financeSettlementRules was introduced.
+     */
+    return 7;
+  }
+
+  /**
+   * Client contract payment deadline after the weekly bill
+   * becomes payable.
+   *
+   * 0 means immediately due.
+   */
+  private getContractClientPaymentDueDays(
+    rules: Prisma.JsonValue | null | undefined,
+  ) {
+    const raw =
+      rules &&
+      typeof rules === 'object' &&
+      !Array.isArray(rules)
+        ? rules as Record<string, unknown>
+        : {};
+
+    const configured =
+      Number(
+        raw.contractClientPaymentDueDays,
+      );
+
+    if (
+      Number.isInteger(configured) &&
+      configured >= 0 &&
+      configured <= 30
+    ) {
+      return configured;
+    }
+
+    /*
+     * MVP1 compatibility/default:
+     * weekly payment becomes due immediately after the
+     * billing period is ready for settlement.
+     */
+    return 0;
+  }
+
+  /**
+   * The threshold separating a normal CareTake contract
+   * shift from extended care.
+   *
+   * This is owned by PricingPolicy.normalPaidDailyMinutes.
+   */
+  private getSingleShiftThresholdMinutes(
+    policy: {
+      normalPaidDailyMinutes: number;
+    },
+  ) {
+    const configured =
+      Number(
+        policy.normalPaidDailyMinutes,
+      );
+
+    if (
+      Number.isInteger(configured) &&
+      configured > 0 &&
+      configured <=
+        24 * 60
+    ) {
+      return configured;
+    }
+
+    /*
+     * Compatibility fallback only.
+     * New active policies should explicitly carry this value.
+     */
+    return 480;
   }
 
   private async getCommissionPolicy() {

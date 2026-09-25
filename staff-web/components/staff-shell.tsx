@@ -3,6 +3,7 @@
 import {
   Activity,
   BadgeDollarSign,
+  BookOpenCheck,
   BriefcaseBusiness,
   ClipboardList,
   FileClock,

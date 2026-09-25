@@ -11,9 +11,7 @@ import {
   type ReactNode,
 } from 'react';
 
-import {
-  mobileTheme as theme,
-} from '@/design';
+import { useCaretakeTheme } from '@/hooks/use-caretake-theme';
 
 export function CareWorkspaceSheet({
   children,
@@ -22,6 +20,8 @@ export function CareWorkspaceSheet({
   children: ReactNode;
   style?: ViewStyle;
 }) {
+  const theme = useCaretakeTheme();
+  const styles = createStyles(theme);
   const translateY =
     useRef(
       new Animated.Value(0),
@@ -121,18 +121,21 @@ export function CareWorkspaceSheet({
   );
 }
 
-const styles =
-  StyleSheet.create({
+function createStyles(theme: ReturnType<typeof useCaretakeTheme>) {
+  return StyleSheet.create({
     sheet: {
       flex: 1,
-      borderTopLeftRadius:
+      marginHorizontal: 6,
+      marginBottom: 6,
+      borderRadius:
         theme.radius.xl,
-      borderTopRightRadius:
-        theme.radius.xl,
+      borderWidth: 1,
+      borderColor:
+        theme.colors.border,
       backgroundColor:
         theme.colors.surface,
       overflow: 'hidden',
-      ...theme.shadow.card,
+      ...theme.shadow.floating,
     },
 
     handleArea: {
@@ -140,6 +143,8 @@ const styles =
       alignItems: 'center',
       justifyContent:
         'center',
+      backgroundColor:
+        theme.colors.surface,
     },
 
     handle: {
@@ -151,3 +156,4 @@ const styles =
         theme.colors.border,
     },
   });
+}

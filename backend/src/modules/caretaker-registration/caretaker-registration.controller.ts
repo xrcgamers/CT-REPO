@@ -17,6 +17,10 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { StaffPermissions } from '../staff-auth/decorators/staff-permissions.decorator';
 import { StaffPermissionsGuard } from '../staff-auth/guards/staff-permissions.guard';
 import { ActivateCaretakerDto } from './dto/activate-caretaker.dto';
+import { BulkAcceptCandidatesDto } from './dto/bulk-accept-candidates.dto';
+import { AssessCandidateRequirementDto } from './dto/assess-candidate-requirement.dto';
+import { CandidateDecisionReasonDto } from './dto/candidate-decision-reason.dto';
+import { CreateCandidateOverrideDto } from './dto/create-candidate-override.dto';
 import { CreateCandidateDto } from './dto/create-candidate.dto';
 import { RegisterCandidateDto } from './dto/register-candidate.dto';
 import { ReviewCandidateDto } from './dto/review-candidate.dto';
@@ -132,6 +136,91 @@ export class CaretakerRegistrationController {
       ipAddress,
       userAgent,
     });
+  }
+
+
+  @Post('staff/caretaker-candidates/:candidateId/reviews')
+  @UseGuards(JwtAuthGuard, StaffPermissionsGuard)
+  @StaffPermissions(StaffPermission.CT_REGISTER)
+  startV2Review(@Req() req: StaffRequest, @Param('candidateId') candidateId: string,
+    @Ip() ipAddress: string, @Headers('user-agent') userAgent?: string) {
+    return this.service.startV2Review(req.user.id, candidateId, { ipAddress, userAgent });
+  }
+
+  @Get('staff/caretaker-candidates/:candidateId/v2-readiness')
+  @UseGuards(JwtAuthGuard, StaffPermissionsGuard)
+  @StaffPermissions(StaffPermission.CT_REGISTER)
+  getV2Readiness(@Param('candidateId') candidateId: string) {
+    return this.service.getV2Readiness(candidateId);
+  }
+
+  @Put('staff/caretaker-candidates/:candidateId/requirements/:requirementCode')
+  @UseGuards(JwtAuthGuard, StaffPermissionsGuard)
+  @StaffPermissions(StaffPermission.CT_REGISTER)
+  assessV2Requirement(@Req() req: StaffRequest, @Param('candidateId') candidateId: string,
+    @Param('requirementCode') requirementCode: string, @Body() dto: AssessCandidateRequirementDto,
+    @Ip() ipAddress: string, @Headers('user-agent') userAgent?: string) {
+    return this.service.setV2Requirement(req.user.id, candidateId, requirementCode, dto, { ipAddress, userAgent });
+  }
+
+  @Post('staff/caretaker-candidates/:candidateId/overrides')
+  @UseGuards(JwtAuthGuard, StaffPermissionsGuard)
+  @StaffPermissions(StaffPermission.CT_OVERRIDE)
+  grantV2Override(@Req() req: StaffRequest, @Param('candidateId') candidateId: string,
+    @Body() dto: CreateCandidateOverrideDto, @Ip() ipAddress: string,
+    @Headers('user-agent') userAgent?: string) {
+    return this.service.grantV2Override(req.user.id, candidateId, dto, { ipAddress, userAgent });
+  }
+
+  @Post('staff/caretaker-candidates/:candidateId/overrides/:overrideId/revoke')
+  @UseGuards(JwtAuthGuard, StaffPermissionsGuard)
+  @StaffPermissions(StaffPermission.CT_OVERRIDE)
+  revokeV2Override(@Req() req: StaffRequest, @Param('candidateId') candidateId: string,
+    @Param('overrideId') overrideId: string, @Body() dto: CandidateDecisionReasonDto,
+    @Ip() ipAddress: string, @Headers('user-agent') userAgent?: string) {
+    return this.service.revokeV2Override(req.user.id, candidateId, overrideId, dto.reason, { ipAddress, userAgent });
+  }
+
+  @Post('staff/caretaker-candidates/:candidateId/reject')
+  @UseGuards(JwtAuthGuard, StaffPermissionsGuard)
+  @StaffPermissions(StaffPermission.CT_REGISTER)
+  rejectV2Candidate(@Req() req: StaffRequest, @Param('candidateId') candidateId: string,
+    @Body() dto: CandidateDecisionReasonDto, @Ip() ipAddress: string,
+    @Headers('user-agent') userAgent?: string) {
+    return this.service.rejectV2Candidate(req.user.id, candidateId, dto.reason, { ipAddress, userAgent });
+  }
+
+  @Post('staff/caretaker-candidates/:candidateId/reopen')
+  @UseGuards(JwtAuthGuard, StaffPermissionsGuard)
+  @StaffPermissions(StaffPermission.CT_REGISTER)
+  reopenV2Candidate(@Req() req: StaffRequest, @Param('candidateId') candidateId: string,
+    @Ip() ipAddress: string, @Headers('user-agent') userAgent?: string) {
+    return this.service.reopenV2Candidate(req.user.id, candidateId, { ipAddress, userAgent });
+  }
+
+  @Post('staff/caretaker-candidates/:candidateId/accept')
+  @UseGuards(JwtAuthGuard, StaffPermissionsGuard)
+  @StaffPermissions(StaffPermission.CT_REGISTER)
+  acceptV2Candidate(
+    @Req() req: StaffRequest,
+    @Param('candidateId') candidateId: string,
+    @Body() dto: RegisterCandidateDto,
+    @Ip() ipAddress: string,
+    @Headers('user-agent') userAgent?: string,
+  ) {
+    return this.service.acceptV2Candidate(req.user.id, candidateId, dto, { ipAddress, userAgent });
+  }
+
+  @Post('staff/caretaker-candidates/bulk-accept')
+  @UseGuards(JwtAuthGuard, StaffPermissionsGuard)
+  @StaffPermissions(StaffPermission.CT_REGISTER)
+  bulkAcceptV2Candidates(
+    @Req() req: StaffRequest,
+    @Body() dto: BulkAcceptCandidatesDto,
+    @Ip() ipAddress: string,
+    @Headers('user-agent') userAgent?: string,
+  ) {
+    return this.service.bulkAcceptV2Candidates(req.user.id, dto.candidateIds, { ipAddress, userAgent });
   }
 
   @Post('staff/caretakers/:caretakerId/resend-activation')

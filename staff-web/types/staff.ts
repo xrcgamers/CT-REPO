@@ -5,6 +5,7 @@ export type Role =
 
 export type StaffPermission =
   | 'CT_REGISTER'
+  | 'CT_OVERRIDE'
   | 'CT_EDIT'
   | 'CT_SUSPEND'
   | 'BOOKING_OVERRIDE'

@@ -1,3 +1,4 @@
+import { useCaretakeTheme } from '@/hooks/use-caretake-theme';
 import {
   router,
   useLocalSearchParams,
@@ -10,9 +11,6 @@ import {
   View,
 } from 'react-native';
 
-import {
-  mobileTheme as theme,
-} from '@/design';
 import {
   ServiceBookingScreen,
 } from '@/features/client/booking/ServiceBookingScreen';
@@ -27,6 +25,8 @@ import type {
 } from '@/features/client/drafts/ClientBookingDrafts';
 
 export default function CareScreen() {
+  const theme = useCaretakeTheme();
+  const styles = createStyles(theme);
   const params =
     useLocalSearchParams<{
       serviceType?: string;
@@ -34,7 +34,9 @@ export default function CareScreen() {
       recipientId?: string;
       recipientName?: string;
       mode?: string;
+      editBookingId?: string;
       preferredCaretakerId?: string;
+      cancelled?: string;
     }>();
 
   const {
@@ -44,14 +46,16 @@ export default function CareScreen() {
   } = useClientBookingDrafts();
 
   const serviceType =
-    CLIENT_SERVICES.some(
-      item =>
-        item.type ===
-        params.serviceType,
-    )
-      ? (params.serviceType as
-          DraftServiceType)
-      : undefined;
+    params.cancelled === '1'
+      ? undefined
+      : CLIENT_SERVICES.some(
+          item =>
+            item.type ===
+            params.serviceType,
+        )
+        ? (params.serviceType as
+            DraftServiceType)
+        : undefined;
 
   function chooseService(
     nextService:
@@ -96,6 +100,7 @@ export default function CareScreen() {
         serviceType: nextService,
         draftId: draft.id,
         mode: params.mode,
+        editBookingId: params.editBookingId,
         preferredCaretakerId: params.preferredCaretakerId,
       },
     });
@@ -107,6 +112,7 @@ export default function CareScreen() {
         serviceType={
           serviceType
         }
+        editBookingId={params.editBookingId}
       />
     );
   }
@@ -198,8 +204,7 @@ export default function CareScreen() {
   );
 }
 
-const styles =
-  StyleSheet.create({
+function createStyles(theme: ReturnType<typeof useCaretakeTheme>) { return StyleSheet.create({
     screen: {
       flex: 1,
       backgroundColor:
@@ -314,4 +319,4 @@ const styles =
       marginTop:
         theme.spacing.xs,
     },
-  });
+  }); }

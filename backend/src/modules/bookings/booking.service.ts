@@ -21,6 +21,8 @@ import {
 import { randomBytes } from 'crypto';
 
 import { PrismaService } from '../../database/prisma.service';
+import { CareCircleAuthorizationService } from '../care-circle/care-circle-authorization.service';
+import { CareCircleNotificationService } from '../care-circle/care-circle-notification.service';
 import { MatchingService } from '../matching/matching.service';
 import { ActivityPolicyService } from '../activities/activity-policy.service';
 import { PricingService } from '../pricing/pricing.service';
@@ -35,6 +37,9 @@ export class BookingService {
   private readonly matchingService: MatchingService,
   private readonly activityPolicyService: ActivityPolicyService,
   private readonly pricingService: PricingService,
+  private readonly careCircleAuthorization: CareCircleAuthorizationService,
+    private readonly careCircleNotifications:
+      CareCircleNotificationService,
 ) {}
 
   private async validatePreferredCaretaker(
@@ -111,34 +116,30 @@ export class BookingService {
         );
       }
 
-      const recipient =
-        await this.prisma.careRecipient.findFirst({
-          where: {
-            id: dto.careRecipientId,
-            clientId: userId,
-            isActive: true,
-            deletedAt: null,
-          },
-        });
-
-      if (!recipient) {
-        throw new BadRequestException(
-          { code: 'CARE_RECIPIENT_NOT_AVAILABLE', message: 'This care recipient is no longer available. Please enter the recipient again.' },
-        );
-      }
+      await this.careCircleAuthorization.requireRecipientAccess(
+        userId,
+        dto.careRecipientId,
+      );
     }
 
     if (
       dto.serviceType === ServiceType.HOME_CARE &&
       dto.careRecipientId
     ) {
+      await this.careCircleAuthorization.requireRecipientAccess(
+        userId,
+        dto.careRecipientId,
+      );
+
       const recipient =
         await this.prisma.careRecipient.findFirst({
           where: {
             id: dto.careRecipientId,
-            clientId: userId,
             isActive: true,
             deletedAt: null,
+          },
+          select: {
+            id: true,
           },
         });
 
@@ -338,8 +339,13 @@ export class BookingService {
     bookingId: string,
     dto: CreateBookingDto,
   ) {
+    await this.careCircleAuthorization.requireBookingAccess(
+      userId,
+      bookingId,
+    );
+
     const existing = await this.prisma.booking.findFirst({
-      where: { id: bookingId, clientId: userId },
+      where: { id: bookingId },
       include: {
         assignments: {
           where: { status: AssignmentStatus.ACTIVE },
@@ -381,20 +387,10 @@ export class BookingService {
       });
     }
     if (dto.careRecipientId) {
-      const recipient = await this.prisma.careRecipient.findFirst({
-        where: {
-          id: dto.careRecipientId,
-          clientId: userId,
-          isActive: true,
-          deletedAt: null,
-        },
-      });
-      if (!recipient) {
-        throw new BadRequestException({
-          code: 'CARE_RECIPIENT_NOT_AVAILABLE',
-          message: 'This care recipient is no longer available. Please enter the recipient again.',
-        });
-      }
+      await this.careCircleAuthorization.requireRecipientAccess(
+        userId,
+        dto.careRecipientId,
+      );
     } else if (dto.serviceType !== ServiceType.HOME_CARE) {
       throw new BadRequestException({
         code: 'CARE_RECIPIENT_REQUIRED',
@@ -485,7 +481,7 @@ export class BookingService {
 
     const matching = await this.matchingService.startMatching(bookingId);
     const booking = await this.prisma.booking.findFirst({
-      where: { id: bookingId, clientId: userId },
+      where: { id: bookingId },
       include: {
         careRecipient: true,
         serviceLocation: true,
@@ -515,7 +511,7 @@ export class BookingService {
     const bookings =
       await this.prisma.booking.findMany({
         where: {
-          clientId: userId,
+          ...this.careCircleAuthorization.bookingAccessWhere(userId),
         },
 
         include: {
@@ -575,11 +571,15 @@ export class BookingService {
     userId: string,
     bookingId: string,
   ) {
+    await this.careCircleAuthorization.requireBookingAccess(
+      userId,
+      bookingId,
+    );
+
     const booking =
       await this.prisma.booking.findFirst({
         where: {
           id: bookingId,
-          clientId: userId,
         },
 
         include: {
@@ -686,10 +686,14 @@ export class BookingService {
     userId: string,
     bookingId: string,
   ) {
+    await this.careCircleAuthorization.requireBookingAccess(
+      userId,
+      bookingId,
+    );
+
     const booking = await this.prisma.booking.findFirst({
       where: {
         id: bookingId,
-        clientId: userId,
       },
       select: {
         id: true,
@@ -924,12 +928,10 @@ export class BookingService {
         message: 'We could not find this booking.',
       });
     }
-    if (booking.clientId !== userId) {
-      throw new ForbiddenException({
-        code: 'BOOKING_NOT_AVAILABLE',
-        message: 'This booking is not available for your account.',
-      });
-    }
+    await this.careCircleAuthorization.requireBookingAccess(
+      userId,
+      bookingId,
+    );
     if (booking.status === BookingStatus.CANCELLED) {
       return {
         success: true,
@@ -998,6 +1000,17 @@ export class BookingService {
       }
     });
 
+    // CARE_CIRCLE_EVENT_BOOKING_CANCELLED
+    await this.careCircleNotifications.notifyBooking(
+      bookingId,
+      {
+        title: 'Care booking cancelled',
+        body: 'A care booking for someone in your Care Circle was cancelled.',
+        referenceType: 'Booking',
+        referenceId: bookingId,
+      },
+    );
+
     return {
       success: true,
       message: 'Your booking has been cancelled.',
@@ -1010,8 +1023,13 @@ export class BookingService {
     bookingId: string,
     dto: ScheduleInsteadDto,
   ) {
+    await this.careCircleAuthorization.requireBookingAccess(
+      userId,
+      bookingId,
+    );
+
     const source = await this.prisma.booking.findFirst({
-      where: { id: bookingId, clientId: userId },
+      where: { id: bookingId },
       include: {
         activities: {
           where: { removedAt: null },
@@ -1107,6 +1125,17 @@ export class BookingService {
         )
       : await this.matchingService.startMatching(replacement.id);
 
+    // CARE_CIRCLE_EVENT_BOOKING_RESCHEDULED
+    await this.careCircleNotifications.notifyBooking(
+      replacement.id,
+      {
+        title: 'Care booking rescheduled',
+        body: 'A Care Circle booking was moved to a new scheduled time.',
+        referenceType: 'Booking',
+        referenceId: replacement.id,
+      },
+    );
+
     return {
       success: true,
       message: shouldDefer
@@ -1125,8 +1154,13 @@ export class BookingService {
     bookingId: string,
     dto: UpdateScheduledBookingDto,
   ) {
+    await this.careCircleAuthorization.requireBookingAccess(
+      userId,
+      bookingId,
+    );
+
     const booking = await this.prisma.booking.findFirst({
-      where: { id: bookingId, clientId: userId },
+      where: { id: bookingId },
       select: {
         id: true,
         bookingMode: true,
@@ -1171,6 +1205,17 @@ export class BookingService {
     await this.matchingService.scheduleDeferredMatching(
       bookingId,
       requestedStartAt,
+    );
+
+    // CARE_CIRCLE_EVENT_SCHEDULE_UPDATED
+    await this.careCircleNotifications.notifyBooking(
+      bookingId,
+      {
+        title: 'Care schedule updated',
+        body: 'The scheduled time for a Care Circle booking was updated.',
+        referenceType: 'Booking',
+        referenceId: bookingId,
+      },
     );
 
     return {

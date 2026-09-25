@@ -21,7 +21,7 @@ import {
   validateIdentifier,
   validateLoginPassword,
 } from '@/lib/auth-validation';
-import { mobileTheme as theme } from '@/features/mobile/ui/theme';
+import { useCaretakeTheme } from '@/hooks/use-caretake-theme';
 
 type Touched = {
   identifier: boolean;
@@ -29,6 +29,8 @@ type Touched = {
 };
 
 export default function LoginScreen() {
+  const theme = useCaretakeTheme();
+  const styles = createStyles(theme);
   const { signIn } = useAuth();
   const passwordRef = useRef<TextInput>(null);
 
@@ -259,7 +261,7 @@ export default function LoginScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(theme: ReturnType<typeof useCaretakeTheme>) { return StyleSheet.create({
   flex: { flex: 1 },
   safe: { flex: 1, backgroundColor: theme.colors.background },
   scroll: {
@@ -376,7 +378,7 @@ const styles = StyleSheet.create({
   pressed: { opacity: 0.82, transform: [{ scale: 0.99 }] },
   submitText: {
     ...careTypography.body,
-    color: theme.colors.background,
+    color: theme.colors.textInverse,
   },
   footer: {
     marginTop: 25,
@@ -400,4 +402,4 @@ const styles = StyleSheet.create({
     color: theme.colors.textSecondary,
     textDecorationLine: 'underline',
   },
-});
+}); }

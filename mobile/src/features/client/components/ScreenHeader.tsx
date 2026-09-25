@@ -3,10 +3,12 @@ import { typography as careTypography } from '@/design/typography';
 import { router } from 'expo-router';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useAccessibility, accessibilityHint } from '@/context/accessibility-context';
-import { mobileTheme as theme } from '@/features/mobile/ui/theme';
+import { useCaretakeTheme } from '@/hooks/use-caretake-theme';
 
 export function ScreenHeader({ title, subtitle, back = true }: { title: string; subtitle?: string; back?: boolean }) {
   const {preferences,textScale,borderWidth}=useAccessibility();
+  const theme=useCaretakeTheme();
+  const styles=createStyles(theme);
   return (
     <View style={styles.wrap}>
       <View style={styles.row}>
@@ -22,11 +24,11 @@ export function ScreenHeader({ title, subtitle, back = true }: { title: string; 
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(theme: ReturnType<typeof useCaretakeTheme>) { return StyleSheet.create({
   wrap: { paddingHorizontal: 20, paddingTop: 18, paddingBottom: 16 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   back: { width: 36, height: 36, borderRadius: 18, backgroundColor: theme.colors.surface, alignItems: 'center', justifyContent: 'center' },
   backText: {...careTypography.body, color: theme.colors.text},
   title: {...careTypography.headline, color: theme.colors.text, flexShrink: 1},
   subtitle: {...careTypography.headline, color: theme.colors.textSecondary, marginTop: 8},
-});
+}); }

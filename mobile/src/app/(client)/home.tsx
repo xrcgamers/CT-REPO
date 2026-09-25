@@ -1,3 +1,10 @@
+import { useCaretakeTheme } from '@/hooks/use-caretake-theme';
+import {
+  getCareAgainPrefill,
+} from '@/lib/care-circle-retention-api';
+import type {
+  CareAgainSuggestion as CareCircleCareAgainSuggestion,
+} from '@/lib/care-circle-retention-api';
 import {
   router,
   useFocusEffect,
@@ -6,6 +13,7 @@ import {
   useCallback,
   useMemo,
   useState,
+  useEffect,
 } from 'react';
 import {
   ActivityIndicator,
@@ -19,9 +27,6 @@ import {
 import {
   useAuth,
 } from '@/context/auth-context';
-import {
-  mobileTheme as theme,
-} from '@/design';
 import {
   isOngoingBooking,
 } from '@/features/client/booking/lifecycle';
@@ -37,6 +42,9 @@ import {
 import {
   CareAgainSection,
 } from '@/features/retention/CareAgainSection';
+import {
+  CareCircleInvitationsCard,
+} from '@/features/care-circle/CareCircleInvitationsCard';
 import {
   useClientBookingDrafts,
 } from '@/features/client/drafts/ClientBookingDrafts';
@@ -55,6 +63,7 @@ import type {
   CareRecipient,
 } from '@/types/booking';
 
+import { listNotifications } from '@/lib/notifications-api';
 const ACTIVE_STATUSES =
   new Set([
     'MATCHING',
@@ -73,6 +82,8 @@ const ACTIVE_STATUSES =
   ]);
 
 export default function HomeScreen() {
+  const theme = useCaretakeTheme();
+  const styles = createStyles(theme);
   const {
     session,
   } = useAuth();
@@ -200,67 +211,103 @@ export default function HomeScreen() {
     });
   }
 
-  function bookAgain(
-    item: CareAgainSuggestion,
+  async function bookAgain(
+    item: CareCircleCareAgainSuggestion,
   ) {
+    const response =
+      await getCareAgainPrefill(
+        item.bookingId,
+      );
+
+    const prefill =
+      response.data;
+
     const draft =
       createDraft(
-        item.serviceType,
+        prefill.serviceType,
         'NOW',
       );
 
-    updateDraft(draft.id, {
-      recipientName:
-        item.careRecipient
-          ? [
-              item.careRecipient.firstName,
-              item.careRecipient.lastName,
-            ]
-              .filter(Boolean)
-              .join(' ')
-          : '',
-      careRecipientId:
-        item.careRecipient?.id,
-      durationMinutes:
-        Math.max(
-          60,
-          item.requestedDurationHours *
+    updateDraft(
+      draft.id,
+      {
+        recipientName:
+          item.careRecipient
+            ? [
+                item.careRecipient.firstName,
+                item.careRecipient.lastName,
+              ]
+                .filter(Boolean)
+                .join(' ')
+            : '',
+
+        careRecipientId:
+          prefill.careRecipientId,
+
+        durationMinutes:
+          Math.max(
             60,
-        ),
-      address:
-        item.location
-          ?.addressText ?? '',
-      latitude:
-        item.location?.latitude ??
-        null,
-      longitude:
-        item.location?.longitude ??
-        null,
-      serviceLocationId:
-        undefined,
-      preferredCaretakerId:
-        item.caretaker.id,
-      activities:
-        [...item.activities],
-      quotedBookingId:
-        undefined,
-      quoteSnapshot:
-        undefined,
-      bookingMode: 'NOW',
-      scheduledAt: null,
-      step: 5,
-    });
+            prefill.requestedDurationMinutes,
+          ),
+
+        address:
+          prefill.location.addressText,
+
+        latitude:
+          prefill.location.latitude,
+
+        longitude:
+          prefill.location.longitude,
+
+        serviceLocationId:
+          undefined,
+
+        preferredCaretakerId:
+          prefill.preferredCaretakerId ??
+          undefined,
+
+        activities:
+          prefill.activities.map(
+            activity =>
+              activity.title,
+          ),
+
+        quotedBookingId:
+          undefined,
+
+        quoteSnapshot:
+          undefined,
+
+        bookingMode: 'NOW',
+        scheduledAt: null,
+        step: 5,
+      },
+    );
 
     router.push({
       pathname:
         '/(client)/care' as any,
       params: {
         serviceType:
-          item.serviceType,
-        draftId: draft.id,
+          prefill.serviceType,
+        draftId:
+          draft.id,
       },
     });
   }
+
+  const [notificationUnread, setNotificationUnread] = useState(0);
+
+  useEffect(() => {
+    if (!session?.accessToken) return;
+    let cancelled = false;
+    void listNotifications(session.accessToken)
+      .then(response => {
+        if (!cancelled) setNotificationUnread(response.unread ?? 0);
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [session?.accessToken]);
 
   return (
     <ScrollView
@@ -273,13 +320,24 @@ export default function HomeScreen() {
       }
     >
       <View style={styles.hero}>
-        <Text
-          style={styles.greeting}
-        >
-          {user?.firstName
-            ? `Hi ${user.firstName}`
-            : 'Welcome'}
-        </Text>
+        <View style={styles.homeHeaderRow}>
+          <Text style={styles.greeting}>
+            {user?.firstName ? `Hi ${user.firstName}` : 'Welcome'}
+          </Text>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={notificationUnread ? `Notifications, ${notificationUnread} unread` : 'Notifications'}
+            onPress={() => router.push('/notifications' as any)}
+            style={styles.notificationBell}
+          >
+            <Text style={styles.notificationBellText}>🔔</Text>
+            {notificationUnread > 0 ? (
+              <View style={styles.notificationBadge}>
+                <Text style={styles.notificationBadgeText}>{notificationUnread > 99 ? '99+' : notificationUnread}</Text>
+              </View>
+            ) : null}
+          </Pressable>
+        </View>
 
         <Text style={styles.heroTitle}>
           What do you need today?
@@ -323,6 +381,10 @@ export default function HomeScreen() {
           </Text>
         </Pressable>
       ) : null}
+
+      <View style={styles.section}>
+        <CareCircleInvitationsCard />
+      </View>
 
       <View style={styles.section}>
         <RecipientQuickPicker
@@ -445,14 +507,39 @@ export default function HomeScreen() {
       <View style={styles.section}>
         <CareAgainSection
           onBookAgain={bookAgain}
+          onArrangeRecurring={item => {
+            router.push({
+              pathname:
+                '/(client)/contracts/new' as any,
+              params: {
+                serviceType:
+                  item.serviceType,
+
+                careRecipientId:
+                  item.careRecipient?.id ??
+                  '',
+
+                preferredCaretakerId:
+                  item.caretaker
+                    ?.isFavourite
+                    ? item.caretaker.id
+                    : '',
+              },
+            });
+          }}
         />
       </View>
     </ScrollView>
   );
 }
 
-const styles =
-  StyleSheet.create({
+function createStyles(theme: ReturnType<typeof useCaretakeTheme>) { return StyleSheet.create({
+    homeHeaderRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
+    notificationBell: { minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center', borderRadius: 22, backgroundColor: theme.colors.surface, borderWidth: 1, borderColor: theme.colors.border, position: 'relative' },
+    notificationBellText: { fontSize: 20 },
+    notificationBadge: { position: 'absolute', top: -4, right: -4, minWidth: 20, height: 20, paddingHorizontal: 5, borderRadius: 10, alignItems: 'center', justifyContent: 'center', backgroundColor: theme.colors.danger },
+    notificationBadgeText: { ...theme.typography.caption, color: theme.colors.textInverse },
+
     screen: {
       flex: 1,
       backgroundColor:
@@ -591,4 +678,4 @@ const styles =
       color:
         theme.colors.textInverse,
     },
-  });
+  }); }

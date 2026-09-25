@@ -1,3 +1,4 @@
+import { useCaretakeTheme } from '@/hooks/use-caretake-theme';
 import {
   Pressable,
   StyleSheet,
@@ -5,9 +6,6 @@ import {
   View,
 } from 'react-native';
 
-import {
-  mobileTheme as theme,
-} from '@/design';
 import {
   bookingStatusLabel,
 } from '@/features/client/booking/lifecycle';
@@ -24,6 +22,8 @@ export function CareStatusCard({
   kind: 'active' | 'upcoming';
   onPress: () => void;
 }) {
+  const theme = useCaretakeTheme();
+  const styles = createStyles(theme);
   const recipient =
     booking.careRecipient
       ?.firstName ??
@@ -99,8 +99,7 @@ export function CareStatusCard({
   );
 }
 
-const styles =
-  StyleSheet.create({
+function createStyles(theme: ReturnType<typeof useCaretakeTheme>) { return StyleSheet.create({
     card: {
       padding: 18,
       borderRadius:
@@ -160,4 +159,4 @@ const styles =
           .textTertiary,
       marginTop: 8,
     },
-  });
+  }); }

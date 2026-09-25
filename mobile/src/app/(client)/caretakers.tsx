@@ -1,3 +1,4 @@
+import { useCaretakeTheme } from '@/hooks/use-caretake-theme';
 import * as Location from 'expo-location';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useEffect, useMemo, useState } from 'react';
@@ -12,7 +13,6 @@ import {
 } from 'react-native';
 
 import { useAuth } from '@/context/auth-context';
-import { mobileTheme as theme } from '@/design';
 import { NearbyCaretakersMap } from '@/features/caretaker-discovery/NearbyCaretakersMap';
 import { CLIENT_SERVICES } from '@/features/client/services';
 import { listNearbyCaretakers } from '@/lib/booking-api';
@@ -23,6 +23,8 @@ import type {
 } from '@/types/booking';
 
 export default function NearbyCaretakersScreen() {
+  const theme = useCaretakeTheme();
+  const styles = createStyles(theme);
   const params = useLocalSearchParams<{ serviceType?: string }>();
   const { session } = useAuth();
 
@@ -292,7 +294,7 @@ export default function NearbyCaretakersScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(theme: ReturnType<typeof useCaretakeTheme>) { return StyleSheet.create({
   screen: {
     flex: 1,
     backgroundColor: theme.colors.background,
@@ -500,4 +502,4 @@ const styles = StyleSheet.create({
     color: theme.colors.textSecondary,
     marginTop: 4,
   },
-});
+}); }

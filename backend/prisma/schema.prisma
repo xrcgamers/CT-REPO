@@ -76,6 +76,40 @@ enum CandidateStatus {
   NEEDS_REVIEW
   READY_TO_REGISTER
   REGISTERED
+
+  // Candidate v2 lifecycle. Legacy values remain during the compatibility phase.
+  DRAFT
+  IN_REVIEW
+  READY_FOR_DECISION
+  ACCEPTED
+  REJECTED
+  ACTIVATED
+}
+
+enum CandidateReviewStatus {
+  DRAFT
+  IN_REVIEW
+  READY_FOR_DECISION
+  ACCEPTED
+  REJECTED
+}
+
+enum CandidateRequirementScope {
+  CORE
+  SERVICE
+}
+
+enum CandidateRequirementStatus {
+  PENDING
+  PASSED
+  FAILED
+  NOT_APPLICABLE
+}
+
+enum CandidateEligibilityStatus {
+  ELIGIBLE
+  BLOCKED
+  OVERRIDDEN
 }
 
 enum CandidateIntakeSource {
@@ -768,6 +802,11 @@ model User {
   supportTickets         SupportTicket[]         @relation("SupportTicketUser")
   passwordAuthorizations PasswordAuthorization[]
 
+  careCircleMemberships         CareCircleMembership[] @relation("CareCircleMember")
+  careCircleMembershipInvites   CareCircleMembership[] @relation("CareCircleInvitedBy")
+  careCircleInvitationsCreated  CareCircleInvitation[] @relation("CareCircleInvitationCreator")
+  careCircleInvitationsReceived CareCircleInvitation[] @relation("CareCircleInvitationTarget")
+
   @@index([phone])
   @@index([email])
   @@index([role])
@@ -861,6 +900,13 @@ model CaretakerCandidate {
   updatedAt DateTime @updatedAt
 
   serviceEligibilities CandidateServiceEligibility[]
+  requestedServices    CandidateRequestedService[]
+
+  // Candidate v2 recruitment history. Existing candidate fields stay in place
+  // until the staff UI and import pipeline have fully migrated.
+  reviewCycles           CandidateReviewCycle[]
+  requirementAssessments CandidateRequirementAssessment[]
+  eligibilityOverrides   CandidateEligibilityOverride[]
 
   createdBy User @relation("CandidateCreatedBy", fields: [createdById], references: [id])
 
@@ -907,6 +953,143 @@ model CandidateServiceEligibility {
   @@index([candidateId])
   @@index([serviceType])
   @@map("candidate_service_eligibilities")
+}
+
+// ============================================================
+// CANDIDATE V2 RECRUITMENT FOUNDATION
+// Additive during compatibility phase: no legacy data is removed.
+// ============================================================
+
+model CandidateRequestedService {
+  id String @id @default(cuid())
+
+  candidateId String
+  serviceType ServiceType
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  candidate CaretakerCandidate @relation(fields: [candidateId], references: [id], onDelete: Cascade)
+
+  @@unique([candidateId, serviceType])
+  @@index([candidateId])
+  @@index([serviceType])
+  @@map("candidate_requested_services")
+}
+
+model CandidateReviewCycle {
+  id String @id @default(cuid())
+
+  candidateId String
+  cycleNumber Int
+  status      CandidateReviewStatus @default(DRAFT)
+
+  openedById String
+  openedAt   DateTime @default(now())
+
+  decidedById  String?
+  decidedAt    DateTime?
+  decisionNote String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  candidate   CaretakerCandidate               @relation(fields: [candidateId], references: [id], onDelete: Cascade)
+  assessments CandidateRequirementAssessment[]
+  overrides   CandidateEligibilityOverride[]
+
+  @@unique([candidateId, cycleNumber])
+  @@index([candidateId, status])
+  @@map("candidate_review_cycles")
+}
+
+model CandidateRequirementDefinition {
+  id String @id @default(cuid())
+
+  code        String  @unique
+  label       String
+  description String?
+
+  scope CandidateRequirementScope
+
+  // Hard gates cannot be bypassed by CT_OVERRIDE.
+  // MVP1 seeds: IDENTITY_VERIFICATION, POLICE_VERIFICATION,
+  // CARETAKE_AGREEMENT.
+  nonOverridable Boolean @default(false)
+
+  active    Boolean @default(true)
+  sortOrder Int     @default(0)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  assessments CandidateRequirementAssessment[]
+
+  @@index([scope, active, sortOrder])
+  @@map("candidate_requirement_definitions")
+}
+
+model CandidateRequirementAssessment {
+  id String @id @default(cuid())
+
+  candidateId   String
+  reviewCycleId String
+  requirementId String
+
+  // Null for candidate-wide/core requirements.
+  serviceType ServiceType?
+
+  status CandidateRequirementStatus @default(PENDING)
+
+  reference String?
+  notes     String?
+
+  assessedById String?
+  assessedAt   DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  candidate   CaretakerCandidate             @relation(fields: [candidateId], references: [id], onDelete: Cascade)
+  reviewCycle CandidateReviewCycle           @relation(fields: [reviewCycleId], references: [id], onDelete: Cascade)
+  requirement CandidateRequirementDefinition @relation(fields: [requirementId], references: [id])
+
+  @@unique([reviewCycleId, requirementId, serviceType])
+  @@index([candidateId])
+  @@index([reviewCycleId, status])
+  @@index([serviceType, status])
+  @@map("candidate_requirement_assessments")
+}
+
+model CandidateEligibilityOverride {
+  id String @id @default(cuid())
+
+  candidateId   String
+  reviewCycleId String
+
+  serviceType   ServiceType
+  requirementId String?
+
+  reason String
+
+  grantedById String
+  grantedAt   DateTime  @default(now())
+  expiresAt   DateTime?
+
+  revokedAt        DateTime?
+  revokedById      String?
+  revocationReason String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  candidate   CaretakerCandidate   @relation(fields: [candidateId], references: [id], onDelete: Cascade)
+  reviewCycle CandidateReviewCycle @relation(fields: [reviewCycleId], references: [id], onDelete: Cascade)
+
+  @@index([candidateId, serviceType])
+  @@index([reviewCycleId])
+  @@index([expiresAt])
+  @@map("candidate_eligibility_overrides")
 }
 
 // ============================================================
@@ -981,7 +1164,8 @@ model CaretakerProfile {
   sessions           Session[]
   caretakerDeclines  ContractCaretakerDecline[]
 
-  primaryContracts Contract[] @relation("PrimaryCaretakerContracts")
+  primaryContracts   Contract[] @relation("PrimaryCaretakerContracts")
+  preferredContracts Contract[] @relation("PreferredContractCaretaker")
 
   contractSessions ContractSession[] @relation("ContractSessionCaretaker")
 
@@ -1618,6 +1802,9 @@ model CareRecipient {
   updatedAt             DateTime  @updatedAt
   deletedAt             DateTime?
 
+  careCircleMemberships CareCircleMembership[]
+  careCircleInvitations CareCircleInvitation[]
+
   client   User      @relation(fields: [clientId], references: [id], onDelete: Cascade)
   bookings Booking[]
 
@@ -2078,6 +2265,14 @@ enum CommissionStatus {
   DISPUTED
 }
 
+enum ContractBillingPeriodStatus {
+  OPEN
+  READY_FOR_PAYMENT
+  PARTIALLY_PAID
+  PAID
+  VOID
+}
+
 enum TransactionProvider {
   FLUTTERWAVE
 }
@@ -2241,6 +2436,7 @@ enum OTPType {
 
 enum StaffPermission {
   CT_REGISTER
+  CT_OVERRIDE
   CT_EDIT
   CT_SUSPEND
 
@@ -2407,7 +2603,8 @@ model Contract {
 
   serviceType ServiceType
 
-  primaryCaretakerId String?
+  primaryCaretakerId   String?
+  preferredCaretakerId String?
 
   duration  ContractDuration
   frequency ContractFrequency
@@ -2456,7 +2653,8 @@ model Contract {
 
   client User @relation("ClientContracts", fields: [clientId], references: [id])
 
-  primaryCaretaker CaretakerProfile? @relation("PrimaryCaretakerContracts", fields: [primaryCaretakerId], references: [id])
+  primaryCaretaker   CaretakerProfile? @relation("PrimaryCaretakerContracts", fields: [primaryCaretakerId], references: [id])
+  preferredCaretaker CaretakerProfile? @relation("PreferredContractCaretaker", fields: [preferredCaretakerId], references: [id])
 
   serviceLocation ServiceLocation @relation(fields: [serviceLocationId], references: [id])
 
@@ -2472,6 +2670,7 @@ model Contract {
 
   @@index([clientId])
   @@index([primaryCaretakerId])
+  @@index([preferredCaretakerId])
   @@index([status])
   @@index([startDate, endDate])
   @@map("contracts")
@@ -2534,9 +2733,12 @@ model ContractSession {
   clientCancelledAt        DateTime?
   clientCancellationReason String?
 
-  timeChangeRequestedAt DateTime?
-  requestedStartAt      DateTime?
-  timeChangeAcceptedAt  DateTime?
+  timeChangeRequestedAt     DateTime?
+  requestedStartAt          DateTime?
+  timeChangeAcceptedAt      DateTime?
+  timeChangeRejectedAt      DateTime?
+  timeChangeRejectionReason String?
+  timeChangePreviousStatus  ContractSessionStatus?
 
   reliefRequestedAt   DateTime?
   reliefRequestReason String?
@@ -2560,6 +2762,9 @@ model ContractSession {
   booking Booking?
 
   compensations ContractCompensation[]
+
+  // Financial allocations generated from this operational occurrence.
+  billingAllocations ContractBillingAllocation[]
 
   @@unique([contractId, serviceDate])
   @@index([contractId, serviceDate])
@@ -2624,8 +2829,14 @@ model ContractBillingPeriod {
 
   periodNumber Int
 
+  // Monday-Sunday CareTake billing week boundaries.
   periodStart DateTime
   periodEnd   DateTime
+
+  status ContractBillingPeriodStatus @default(OPEN)
+
+  readyAt  DateTime?
+  closedAt DateTime?
 
   baseAmount Int
 
@@ -2637,7 +2848,8 @@ model ContractBillingPeriod {
 
   outstandingAmount Int
 
-  dueAt DateTime
+  // Null while OPEN.
+  dueAt DateTime?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -2646,11 +2858,59 @@ model ContractBillingPeriod {
 
   physicalPayments      PhysicalPaymentRecord[]
   commissionObligations CommissionObligation[]
+  allocations           ContractBillingAllocation[]
 
   @@unique([contractId, periodNumber])
+  @@unique([contractId, periodStart])
   @@index([contractId])
+  @@index([status])
   @@index([dueAt])
   @@map("contract_billing_periods")
+}
+
+// ============================================================
+// CONTRACT WEEKLY BILLING ALLOCATION
+// ============================================================
+
+model ContractBillingAllocation {
+  id String @id @default(cuid())
+
+  contractBillingPeriodId String
+  contractSessionId       String
+
+  // Actual caretaker financially entitled to this allocation.
+  caretakerId String?
+
+  serviceDate DateTime
+
+  segmentStartAt DateTime
+  segmentEndAt   DateTime
+
+  allocatedMinutes Int
+
+  plannedAmount Int
+
+  chargeableAmount Int @default(0)
+
+  chargeable Boolean @default(false)
+
+  chargeReason String?
+
+  sessionStatus ContractSessionStatus
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  billingPeriod ContractBillingPeriod @relation(fields: [contractBillingPeriodId], references: [id], onDelete: Cascade)
+
+  contractSession ContractSession @relation(fields: [contractSessionId], references: [id], onDelete: Cascade)
+
+  @@unique([contractBillingPeriodId, contractSessionId, segmentStartAt])
+  @@index([contractBillingPeriodId])
+  @@index([contractSessionId])
+  @@index([caretakerId])
+  @@index([serviceDate])
+  @@map("contract_billing_allocations")
 }
 
 // ============================================================
@@ -3500,4 +3760,58 @@ model LoginHistory {
   @@index([createdAt])
   @@index([success])
   @@map("login_history")
+}
+
+enum CareCircleInvitationStatus {
+  PENDING
+  ACCEPTED
+  DECLINED
+  REVOKED
+  EXPIRED
+}
+
+model CareCircleMembership {
+  id              String    @id @default(cuid())
+  careRecipientId String
+  memberUserId    String
+  invitedByUserId String
+  acceptedAt      DateTime  @default(now())
+  revokedAt       DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  careRecipient CareRecipient @relation(fields: [careRecipientId], references: [id], onDelete: Cascade)
+  memberUser    User          @relation("CareCircleMember", fields: [memberUserId], references: [id], onDelete: Cascade)
+  invitedByUser User          @relation("CareCircleInvitedBy", fields: [invitedByUserId], references: [id], onDelete: Restrict)
+
+  @@unique([careRecipientId, memberUserId])
+  @@index([memberUserId])
+  @@index([careRecipientId])
+  @@map("care_circle_memberships")
+}
+
+model CareCircleInvitation {
+  id              String                     @id @default(cuid())
+  careRecipientId String
+  invitedByUserId String
+  invitedUserId   String?
+  inviteeEmail    String?
+  inviteePhone    String?
+  status          CareCircleInvitationStatus @default(PENDING)
+  expiresAt       DateTime
+  acceptedAt      DateTime?
+  declinedAt      DateTime?
+  revokedAt       DateTime?
+  createdAt       DateTime                   @default(now())
+  updatedAt       DateTime                   @updatedAt
+
+  careRecipient CareRecipient @relation(fields: [careRecipientId], references: [id], onDelete: Cascade)
+  invitedByUser User          @relation("CareCircleInvitationCreator", fields: [invitedByUserId], references: [id], onDelete: Restrict)
+  invitedUser   User?         @relation("CareCircleInvitationTarget", fields: [invitedUserId], references: [id], onDelete: SetNull)
+
+  @@index([careRecipientId])
+  @@index([invitedUserId, status])
+  @@index([inviteeEmail, status])
+  @@index([inviteePhone, status])
+  @@map("care_circle_invitations")
 }

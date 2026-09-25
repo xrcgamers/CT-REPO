@@ -2,11 +2,13 @@ import { useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 
-import { mobileTheme as theme } from '@/design';
+import { useCaretakeTheme } from '@/hooks/use-caretake-theme';
 import { reportSessionProblem } from '@/lib/safety-api';
 import { getUserErrorMessage } from '@/lib/user-error';
 
 export default function ReportProblemScreen() {
+  const theme = useCaretakeTheme();
+  const styles = createStyles(theme);
   const params = useLocalSearchParams<{ sessionId?: string; bookingId?: string }>();
   const sessionId = Array.isArray(params.sessionId) ? params.sessionId[0] : params.sessionId;
   const bookingId = Array.isArray(params.bookingId) ? params.bookingId[0] : params.bookingId;
@@ -54,12 +56,12 @@ export default function ReportProblemScreen() {
       <TextInput value={description} onChangeText={setDescription} maxLength={5000} multiline placeholder="Describe what happened and what you need help with." placeholderTextColor={theme.colors.textSecondary} style={[styles.input, styles.multiline]} />
       {error ? <Text style={styles.error}>{error}</Text> : null}
       <Pressable disabled={busy} onPress={() => void submit()} style={[styles.primary, busy && { opacity: 0.6 }]}>
-        {busy ? <ActivityIndicator color="#fff" /> : <Text style={styles.primaryText}>Submit Report</Text>}
+        {busy ? <ActivityIndicator color={theme.colors.textInverse} /> : <Text style={styles.primaryText}>Submit Report</Text>}
       </Pressable>
     </ScrollView>
   );
 }
-const styles=StyleSheet.create({
+function createStyles(theme: ReturnType<typeof useCaretakeTheme>) { return StyleSheet.create({
   screen:{flex:1,backgroundColor:theme.colors.background},
   content:{padding:20,paddingBottom:100,gap:14},
   back:{...theme.typography.button,color:theme.colors.primary},
@@ -71,4 +73,4 @@ const styles=StyleSheet.create({
   error:{...theme.typography.body,color:theme.colors.danger},
   primary:{minHeight:theme.touch.comfortable,borderRadius:theme.radius.md,backgroundColor:theme.colors.primary,alignItems:'center',justifyContent:'center'},
   primaryText:{...theme.typography.button,color:theme.colors.textInverse}
-});
+}); }

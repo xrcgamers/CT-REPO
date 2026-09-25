@@ -318,13 +318,11 @@ export class AuthService {
     });
 
     if (latest && Date.now() - latest.createdAt.getTime() < this.phoneOtpResendMs) {
-      const waitSeconds = Math.ceil(
-        (this.phoneOtpResendMs - (Date.now() - latest.createdAt.getTime())) / 1000,
-      );
-      throw new HttpException(
-        `Please wait ${waitSeconds} seconds before requesting another code`,
-        HttpStatus.TOO_MANY_REQUESTS,
-      );
+      return {
+        success: true,
+        message: 'If an eligible account exists, a security code has been sent.',
+        data: { resendAfterSeconds: 60 },
+      };
     }
 
     const code = randomInt(100000, 1000000).toString();
@@ -1299,7 +1297,7 @@ export class AuthService {
           this.phoneOtpTtlMs,
       );
 
-    await this.prisma.$transaction(
+    const otp = await this.prisma.$transaction(
       async (tx) => {
         await tx.oTP.updateMany({
           where: {
@@ -1314,7 +1312,7 @@ export class AuthService {
           },
         });
 
-        await tx.oTP.create({
+        return tx.oTP.create({
           data: {
             userId,
             destination:
@@ -1325,14 +1323,30 @@ export class AuthService {
             expiresAt,
             maxAttempts: 5,
           },
+          select: {
+            id: true,
+          },
         });
       },
     );
 
-    await this.smsService.sendSms(
-      user.phone,
-      `Your Caretake verification code is ${code}. It expires in 10 minutes.`,
-    );
+    try {
+      await this.smsService.sendSms(
+        user.phone,
+        `Your Caretake verification code is ${code}. It expires in 10 minutes.`,
+      );
+    } catch (error) {
+      await this.prisma.oTP.update({
+        where: {
+          id: otp.id,
+        },
+        data: {
+          consumedAt:
+            new Date(),
+        },
+      });
+      throw error;
+    }
 
     return {
       success: true,
@@ -1678,13 +1692,13 @@ export class AuthService {
     phone: string,
   ): string {
     if (phone.length <= 6) {
-      return phone;
+      return '***';
     }
 
     return `${phone.slice(
       0,
       4,
-    )}••••${phone.slice(-3)}`;
+    )}***${phone.slice(-3)}`;
   }
 
   private hashToken(

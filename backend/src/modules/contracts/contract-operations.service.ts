@@ -218,6 +218,9 @@ export class ContractOperationsService {
 
       excludeCaretakerIds:
         excludedCaretakerIds,
+
+      preferredCaretakerId:
+        contract.preferredCaretakerId,
     });
 
   if (
@@ -557,6 +560,9 @@ const candidates =
 
     excludeCaretakerIds:
       excludedCaretakerIds,
+
+    preferredCaretakerId:
+      contract.preferredCaretakerId,
   });
 
     if (
@@ -1488,11 +1494,11 @@ if (
     contractSessionId: string,
     dto: RequestContractTimeChangeDto,
   ) {
-    await this.assertContractParticipant(
-      userId,
-      role,
-      contractId,
-    );
+    if (role !== Role.CLIENT) {
+      throw new ForbiddenException(
+        'Only the client can request a contract session schedule change',
+      );
+    }
 
     const row =
       await this.prisma.contractSession.findFirst({
@@ -1501,6 +1507,11 @@ if (
             contractSessionId,
 
           contractId,
+
+          contract: {
+            clientId:
+              userId,
+          },
         },
 
         include: {
@@ -1520,7 +1531,7 @@ if (
       ContractStatus.ACTIVE
     ) {
       throw new BadRequestException(
-        'Time changes are only available for an active contract',
+        'Schedule changes are only available for an active contract',
       );
     }
 
@@ -1533,7 +1544,7 @@ if (
         ContractSessionStatus.COMPLETED
     ) {
       throw new BadRequestException(
-        `Time change is not available from ${row.status}`,
+        `Schedule change is not available from ${row.status}`,
       );
     }
 
@@ -1558,7 +1569,7 @@ if (
       )
     ) {
       throw new BadRequestException(
-        'Requested start time is invalid',
+        'Requested start date and time is invalid',
       );
     }
 
@@ -1567,31 +1578,66 @@ if (
       Date.now()
     ) {
       throw new BadRequestException(
-        'Requested start time must be in the future',
+        'Requested start date and time must be in the future',
       );
     }
 
-    /*
-     * IMPORTANT:
-     *
-     * The ContractSession serviceDate is the Uganda calendar
-     * date key.
-     *
-     * Comparing UTC dates directly is incorrect for Uganda
-     * evening/morning boundary cases.
-     */
     const requestedUgandaDate =
       this.ugandaDateKey(
         requestedStartAt,
       );
 
+    const contractStartDate =
+      this.ugandaDateKey(
+        row.contract.startDate,
+      );
+
+    const contractEndDate =
+      this.ugandaDateKey(
+        row.contract.endDate,
+      );
+
     if (
-      requestedUgandaDate.getTime() !==
-      row.serviceDate.getTime()
+      requestedUgandaDate.getTime() <
+        contractStartDate.getTime() ||
+      requestedUgandaDate.getTime() >
+        contractEndDate.getTime()
     ) {
       throw new BadRequestException(
-        'A contract time change must remain on the same service date',
+        'The requested care date must remain inside the active contract period',
       );
+    }
+
+    const existingOnRequestedDate =
+      await this.prisma.contractSession.findFirst({
+        where: {
+          contractId,
+
+          serviceDate:
+            requestedUgandaDate,
+
+          id: {
+            not:
+              row.id,
+          },
+        },
+
+        select: {
+          id: true,
+          status: true,
+        },
+      });
+
+    if (
+      existingOnRequestedDate
+    ) {
+      throw new BadRequestException({
+        code:
+          'CONTRACT_SESSION_DATE_CONFLICT',
+
+        message:
+          'Another contract session already exists on the requested care date.',
+      });
     }
 
     const durationMs =
@@ -1621,6 +1667,13 @@ if (
       );
     }
 
+    const previousStatus =
+      row.status ===
+      ContractSessionStatus.TIME_CHANGE_REQUESTED
+        ? row.timeChangePreviousStatus ??
+          ContractSessionStatus.SCHEDULED
+        : row.status;
+
     const updated =
       await this.prisma.contractSession.update({
         where: {
@@ -1637,16 +1690,108 @@ if (
           timeChangeAcceptedAt:
             null,
 
+          timeChangeRejectedAt:
+            null,
+
+          timeChangeRejectionReason:
+            null,
+
+          timeChangePreviousStatus:
+            previousStatus,
+
           status:
             ContractSessionStatus.TIME_CHANGE_REQUESTED,
         },
       });
 
+
+    /*
+     * A schedule-change request is an explicit caretaker
+     * decision. Persist an in-app notification and attempt
+     * Expo push delivery after the authoritative session
+     * mutation has succeeded.
+     */
+    if (
+      row.assignedCaretakerId
+    ) {
+      try {
+        const caretaker =
+          await this.prisma.caretakerProfile.findUnique({
+            where: {
+              id:
+                row.assignedCaretakerId,
+            },
+
+            select: {
+              userId:
+                true,
+            },
+          });
+
+        if (
+          caretaker?.userId
+        ) {
+          await this.notifications.create({
+            userId:
+              caretaker.userId,
+
+            type:
+              NotificationType.CONTRACT_ACTION_REQUIRED,
+
+            title:
+              'Contract schedule change requested',
+
+            body:
+              `A client requested a new date or time for contract ${row.contract.publicCode}. Review and accept the change or keep the original schedule.`,
+
+            referenceType:
+              'CONTRACT_SESSION',
+
+            referenceId:
+              row.id,
+
+            actionRequired:
+              true,
+
+            data: {
+              contractId:
+                row.contractId,
+
+              contractSessionId:
+                row.id,
+
+              action:
+                'REVIEW_TIME_CHANGE',
+
+              scheduledStartAt:
+                row.scheduledStartAt.toISOString(),
+
+              scheduledEndAt:
+                row.scheduledEndAt.toISOString(),
+
+              proposedStartAt:
+                updated.requestedStartAt
+                  ?.toISOString() ??
+                dto.requestedStartAt,
+            },
+
+            sendPush:
+              true,
+          });
+        }
+      } catch {
+        /*
+         * Notification delivery must never roll back an
+         * already-persisted schedule-change request.
+         */
+      }
+    }
+
     return {
       success: true,
 
       message:
-        'Time change requested for this service date',
+        'Schedule change requested for this care session',
 
       data:
         updated,
@@ -1659,6 +1804,12 @@ if (
     contractId: string,
     contractSessionId: string,
   ) {
+    if (role !== Role.CARETAKER) {
+      throw new ForbiddenException(
+        'Only the assigned caretaker can accept a contract session schedule change',
+      );
+    }
+
     await this.assertContractParticipant(
       userId,
       role,
@@ -1686,13 +1837,20 @@ if (
       );
     }
 
+    // TIME_CHANGE_EXACT_SESSION_OWNER_ACCEPT_V1
+    await this.assertCaretakerOwnsContractSession(
+      userId,
+      contractId,
+      contractSessionId,
+    );
+
     if (
       row.status !==
         ContractSessionStatus.TIME_CHANGE_REQUESTED ||
       !row.requestedStartAt
     ) {
       throw new BadRequestException(
-        'There is no time change awaiting acceptance',
+        'There is no schedule change awaiting acceptance',
       );
     }
 
@@ -1706,30 +1864,69 @@ if (
       });
     }
 
-    const durationMs =
-      row.scheduledEndAt.getTime() -
-      row.scheduledStartAt.getTime();
-
     const newStartAt =
       row.requestedStartAt;
 
-    /*
-     * Protect the occurrence calendar date at acceptance time
-     * as well.
-     */
     const requestedUgandaDate =
       this.ugandaDateKey(
         newStartAt,
       );
 
+    const contractStartDate =
+      this.ugandaDateKey(
+        row.contract.startDate,
+      );
+
+    const contractEndDate =
+      this.ugandaDateKey(
+        row.contract.endDate,
+      );
+
     if (
-      requestedUgandaDate.getTime() !==
-      row.serviceDate.getTime()
+      requestedUgandaDate.getTime() <
+        contractStartDate.getTime() ||
+      requestedUgandaDate.getTime() >
+        contractEndDate.getTime()
     ) {
       throw new BadRequestException(
-        'The requested time is no longer valid for this service date',
+        'The requested care date is outside the active contract period',
       );
     }
+
+    const conflictingSession =
+      await this.prisma.contractSession.findFirst({
+        where: {
+          contractId,
+
+          serviceDate:
+            requestedUgandaDate,
+
+          id: {
+            not:
+              row.id,
+          },
+        },
+
+        select: {
+          id: true,
+        },
+      });
+
+    if (
+      conflictingSession
+    ) {
+      throw new BadRequestException({
+        code:
+          'CONTRACT_SESSION_DATE_CONFLICT',
+
+        message:
+          'Another contract session already exists on the requested care date.',
+      });
+    }
+
+    const durationMs =
+      row.scheduledEndAt.getTime() -
+      row.scheduledStartAt.getTime();
 
     const newEndAt =
       new Date(
@@ -1740,10 +1937,6 @@ if (
     if (
       row.assignedCaretakerId
     ) {
-      /*
-       * Availability can change between request and acceptance,
-       * so this check is intentionally repeated.
-       */
       await this.caretakerSchedule.assertAvailable(
         row.assignedCaretakerId,
         newStartAt,
@@ -1758,6 +1951,10 @@ if (
       );
     }
 
+    const restoredStatus =
+      row.timeChangePreviousStatus ??
+      ContractSessionStatus.SCHEDULED;
+
     const updated =
       await this.prisma.contractSession.update({
         where: {
@@ -1766,6 +1963,9 @@ if (
         },
 
         data: {
+          serviceDate:
+            requestedUgandaDate,
+
           scheduledStartAt:
             newStartAt,
 
@@ -1778,16 +1978,392 @@ if (
           timeChangeAcceptedAt:
             new Date(),
 
+          timeChangeRejectedAt:
+            null,
+
+          timeChangeRejectionReason:
+            null,
+
+          timeChangePreviousStatus:
+            null,
+
           status:
-            ContractSessionStatus.CONFIRMED,
+            restoredStatus,
         },
       });
+
+
+    // TIME_CHANGE_ACCEPTED_NOTIFICATION_RESOLUTION
+    try {
+      await this.prisma.notification.updateMany({
+        where: {
+          userId,
+
+          referenceType:
+            'CONTRACT_SESSION',
+
+          type:
+            NotificationType.CONTRACT_ACTION_REQUIRED,
+
+          referenceId:
+            row.id,
+
+          actionRequired:
+            true,
+        },
+
+        data: {
+          actionRequired:
+            false,
+
+          readAt:
+            new Date(),
+        },
+      });
+    } catch {
+      // Session mutation remains authoritative.
+    }
+
+
+    // TIME_CHANGE_ACCEPTED_CLIENT_NOTIFICATION
+    try {
+      await this.notifications.create({
+        userId:
+          row.contract.clientId,
+
+        type:
+          NotificationType.CONTRACT_ACTION_REQUIRED,
+
+        title:
+          'Schedule change accepted',
+
+        body:
+          `Your caretaker accepted the new schedule for contract ${row.contract.publicCode}.`,
+
+        referenceType:
+          'CONTRACT_SESSION',
+
+        referenceId:
+          row.id,
+
+        actionRequired:
+          false,
+
+        data: {
+          contractId:
+            row.contractId,
+
+          contractSessionId:
+            row.id,
+
+          action:
+            'TIME_CHANGE_ACCEPTED',
+
+          scheduledStartAt:
+            updated.scheduledStartAt,
+
+          scheduledEndAt:
+            updated.scheduledEndAt,
+        },
+
+        sendPush:
+          true,
+      });
+    } catch {
+      /*
+       * The schedule change has already been accepted.
+       * Notification failure must not roll back the operation.
+       */
+    }
+
+
+    // TIME_CHANGE_REQUEST_NOTIFICATION_RESOLVED_ACCEPT
+    try {
+      /*
+       * The caretaker has now completed the action that the
+       * CONTRACT_SESSION notification requested.
+       *
+       * Resolve only this user's still-actionable notification
+       * for this exact contract session.
+       */
+      await this.prisma.notification.updateMany({
+        where: {
+          userId,
+
+          referenceType:
+            'CONTRACT_SESSION',
+
+          referenceId:
+            row.id,
+
+          actionRequired:
+            true,
+        },
+
+        data: {
+          actionRequired:
+            false,
+
+          /*
+           * The caretaker necessarily saw/acted on the request,
+           * so it should no longer count as unread either.
+           */
+          readAt:
+            new Date(),
+        },
+      });
+    } catch {
+      /*
+       * The authoritative schedule decision already succeeded.
+       * Notification-state cleanup must never undo it.
+       */
+    }
 
     return {
       success: true,
 
       message:
-        'Time change accepted',
+        'Schedule change accepted',
+
+      data:
+        updated,
+    };
+  }
+
+  async declineTimeChange(
+    userId: string,
+    role: Role,
+    contractId: string,
+    contractSessionId: string,
+    reason?: string,
+  ) {
+    if (role !== Role.CARETAKER) {
+      throw new ForbiddenException(
+        'Only the assigned caretaker can decline a contract session schedule change',
+      );
+    }
+
+    await this.assertContractParticipant(
+      userId,
+      role,
+      contractId,
+    );
+
+    // TIME_CHANGE_EXACT_SESSION_OWNER_DECLINE_V1
+    await this.assertCaretakerOwnsContractSession(
+      userId,
+      contractId,
+      contractSessionId,
+    );
+
+    const cleanReason =
+      reason?.trim();
+
+    if (!cleanReason) {
+      throw new BadRequestException({
+        code:
+          'TIME_CHANGE_DECLINE_REASON_REQUIRED',
+
+        message:
+          'Tell the client why you need to keep the original schedule.',
+      });
+    }
+
+    const row =
+      await this.prisma.contractSession.findFirst({
+        where: {
+          id:
+            contractSessionId,
+
+          contractId,
+        },
+
+        include: {
+          contract: true,
+        },
+      });
+
+    if (!row) {
+      throw new NotFoundException(
+        'Contract service date not found',
+      );
+    }
+
+    if (
+      row.status !==
+        ContractSessionStatus.TIME_CHANGE_REQUESTED ||
+      !row.requestedStartAt
+    ) {
+      throw new BadRequestException(
+        'There is no schedule change awaiting a response',
+      );
+    }
+
+    const restoredStatus =
+      row.timeChangePreviousStatus ??
+      ContractSessionStatus.SCHEDULED;
+
+    const updated =
+      await this.prisma.contractSession.update({
+        where: {
+          id:
+            row.id,
+        },
+
+        data: {
+          requestedStartAt:
+            null,
+
+          timeChangeRequestedAt:
+            null,
+
+          timeChangeAcceptedAt:
+            null,
+
+          timeChangeRejectedAt:
+            new Date(),
+
+          timeChangeRejectionReason:
+            reason?.trim() ||
+            null,
+
+          timeChangePreviousStatus:
+            null,
+
+          status:
+            restoredStatus,
+        },
+      });
+
+
+    // TIME_CHANGE_DECLINED_NOTIFICATION_RESOLUTION
+    try {
+      await this.prisma.notification.updateMany({
+        where: {
+          userId,
+
+          referenceType:
+            'CONTRACT_SESSION',
+
+          type:
+            NotificationType.CONTRACT_ACTION_REQUIRED,
+
+          referenceId:
+            row.id,
+
+          actionRequired:
+            true,
+        },
+
+        data: {
+          actionRequired:
+            false,
+
+          readAt:
+            new Date(),
+        },
+      });
+    } catch {
+      // Session mutation remains authoritative.
+    }
+
+
+    // TIME_CHANGE_DECLINED_CLIENT_NOTIFICATION
+    try {
+      await this.notifications.create({
+        userId:
+          row.contract.clientId,
+
+        type:
+          NotificationType.CONTRACT_ACTION_REQUIRED,
+
+        title:
+          'Schedule change declined',
+
+        body:
+          `Your caretaker kept the original schedule for contract ${row.contract.publicCode}. Reason: ${cleanReason}`,
+
+        referenceType:
+          'CONTRACT_SESSION',
+
+        referenceId:
+          row.id,
+
+        actionRequired:
+          false,
+
+        data: {
+          contractId:
+            row.contractId,
+
+          contractSessionId:
+            row.id,
+
+          action:
+            'TIME_CHANGE_DECLINED',
+
+          reason:
+            cleanReason,
+        },
+
+        sendPush:
+          true,
+      });
+    } catch {
+      /*
+       * The response remains authoritative even if notification
+       * persistence or push delivery fails.
+       */
+    }
+
+
+    // TIME_CHANGE_REQUEST_NOTIFICATION_RESOLVED_DECLINE
+    try {
+      /*
+       * The caretaker has now completed the action that the
+       * CONTRACT_SESSION notification requested.
+       *
+       * Resolve only this user's still-actionable notification
+       * for this exact contract session.
+       */
+      await this.prisma.notification.updateMany({
+        where: {
+          userId,
+
+          referenceType:
+            'CONTRACT_SESSION',
+
+          referenceId:
+            row.id,
+
+          actionRequired:
+            true,
+        },
+
+        data: {
+          actionRequired:
+            false,
+
+          /*
+           * The caretaker necessarily saw/acted on the request,
+           * so it should no longer count as unread either.
+           */
+          readAt:
+            new Date(),
+        },
+      });
+    } catch {
+      /*
+       * The authoritative schedule decision already succeeded.
+       * Notification-state cleanup must never undo it.
+       */
+    }
+
+    return {
+      success: true,
+
+      message:
+        'The original session schedule has been kept',
 
       data:
         updated,
@@ -1929,6 +2505,10 @@ if (
           reliefRequestedAt:
             new Date(),
 
+          reliefRequestReason:
+            dto.reason?.trim() ||
+            null,
+
           reliefApprovedAt:
             null,
 
@@ -1943,26 +2523,105 @@ if (
         },
       });
 
+    // RELIEF_REQUEST_CLIENT_NOTIFICATION_V1
+    try {
+      const notificationSession =
+        await this.prisma.contractSession.findUnique({
+          where: {
+            id:
+              contractSessionId,
+          },
+
+          select: {
+            id:
+              true,
+
+            contractId:
+              true,
+
+            scheduledStartAt:
+              true,
+
+            contract: {
+              select: {
+                clientId:
+                  true,
+
+                publicCode:
+                  true,
+              },
+            },
+          },
+        });
+
+      if (
+        notificationSession
+      ) {
+        await this.notifications.create({
+          userId:
+            notificationSession
+              .contract
+              .clientId,
+
+          type:
+            NotificationType.SYSTEM,
+
+          title:
+            'Caretaker requested relief',
+
+          body:
+            `Your caretaker requested a replacement for one session in contract ${notificationSession.contract.publicCode}. Caretake is looking for an eligible caretaker.`,
+
+          data: {
+            contractId:
+              notificationSession
+                .contractId,
+
+            contractSessionId:
+              notificationSession
+                .id,
+
+            publicCode:
+              notificationSession
+                .contract
+                .publicCode,
+
+            scheduledStartAt:
+              notificationSession
+                .scheduledStartAt,
+
+            action:
+              'RELIEF_SEARCHING',
+          },
+
+          referenceType:
+            'CONTRACT_SESSION',
+
+          referenceId:
+            notificationSession.id,
+
+          actionRequired:
+            false,
+
+          sendPush:
+            true,
+        });
+      }
+    } catch {
+      /*
+       * Relief persistence already succeeded.
+       * Notification delivery must never undo it.
+       */
+    }
+
     return {
       success: true,
 
       message:
         'Relief requested. Caretake will look for a replacement caretaker.',
 
-      data: {
-        ...updated,
-
-        /*
-         * RequestReliefDto currently supplies an optional reason.
-         *
-         * Until a dedicated persisted ContractSession reason field
-         * is confirmed in Prisma, do not write it into an unrelated
-         * column.
-         */
-        reliefReason:
-          dto.reason?.trim() ||
-          null,
-      },
+      data:
+        updated,
     };
   }
 
@@ -2016,6 +2675,18 @@ if (
     if (!row) {
       throw new NotFoundException(
         'Contract service date not found',
+      );
+    }
+
+    // RELIEF_EXACT_SESSION_OWNER_MATCH_V1
+    if (
+      role ===
+      Role.CARETAKER
+    ) {
+      await this.assertCaretakerOwnsContractSession(
+        userId,
+        contractId,
+        contractSessionId,
       );
     }
 
@@ -2109,6 +2780,261 @@ if (
         },
       });
 
+      // RELIEF_NO_MATCH_ESCALATION_V2
+      try {
+        const escalationSession =
+          await this.prisma.contractSession.findUnique({
+            where: {
+              id:
+                contractSessionId,
+            },
+
+            select: {
+              id:
+                true,
+
+              contractId:
+                true,
+
+              scheduledStartAt:
+                true,
+
+              status:
+                true,
+
+              contract: {
+                select: {
+                  clientId:
+                    true,
+
+                  publicCode:
+                    true,
+                },
+              },
+            },
+          });
+
+        if (
+          escalationSession
+        ) {
+          /*
+           * Notify the client that automatic matching has
+           * not succeeded yet.
+           */
+          const existingClientAlert =
+            await this.prisma.notification.findFirst({
+              where: {
+                userId:
+                  escalationSession
+                    .contract
+                    .clientId,
+
+                referenceType:
+                  'CONTRACT_SESSION',
+
+                referenceId:
+                  escalationSession.id,
+
+                type:
+                  NotificationType.CONTRACT_RELIEF_REQUIRED,
+
+                data: {
+                  path: [
+                    'action',
+                  ],
+
+                  equals:
+                    'RELIEF_ESCALATED',
+                },
+              },
+
+              select: {
+                id:
+                  true,
+              },
+            });
+
+          if (
+            !existingClientAlert
+          ) {
+            await this.notifications.create({
+              userId:
+                escalationSession
+                  .contract
+                  .clientId,
+
+              type:
+                NotificationType.CONTRACT_RELIEF_REQUIRED,
+
+              title:
+                'Replacement still being arranged',
+
+              body:
+                `Caretake has not yet found an eligible replacement for one session in contract ${escalationSession.contract.publicCode}. Our team has been alerted and is reviewing the session.`,
+
+              data: {
+                contractId:
+                  escalationSession
+                    .contractId,
+
+                contractSessionId:
+                  escalationSession
+                    .id,
+
+                publicCode:
+                  escalationSession
+                    .contract
+                    .publicCode,
+
+                scheduledStartAt:
+                  escalationSession
+                    .scheduledStartAt,
+
+                action:
+                  'RELIEF_ESCALATED',
+              },
+
+              referenceType:
+                'CONTRACT_SESSION',
+
+              referenceId:
+                escalationSession.id,
+
+              actionRequired:
+                false,
+
+              sendPush:
+                true,
+            });
+          }
+
+          /*
+           * Alert operational staff capable of managing
+           * contracts or matching.
+           */
+          const staff =
+            await this.prisma.staffProfile.findMany({
+              where: {
+                status:
+                  'ACTIVE',
+
+                permissions: {
+                  some: {
+                    revokedAt:
+                      null,
+
+                    permission: {
+                      in: [
+                        'CONTRACT_MANAGE',
+                        'MATCHING_MANAGE',
+                      ],
+                    },
+                  },
+                },
+              },
+
+              select: {
+                userId:
+                  true,
+              },
+            });
+
+          for (
+            const staffMember of staff
+          ) {
+            const existingStaffAlert =
+              await this.prisma.notification.findFirst({
+                where: {
+                  userId:
+                    staffMember.userId,
+
+                  referenceType:
+                    'CONTRACT_SESSION',
+
+                  referenceId:
+                    escalationSession.id,
+
+                  actionRequired:
+                    true,
+
+                  data: {
+                    path: [
+                      'action',
+                    ],
+
+                    equals:
+                      'MANAGE_RELIEF_MATCHING',
+                  },
+                },
+
+                select: {
+                  id:
+                    true,
+                },
+              });
+
+            if (
+              existingStaffAlert
+            ) {
+              continue;
+            }
+
+            await this.notifications.create({
+              userId:
+                staffMember.userId,
+
+              type:
+                NotificationType.CONTRACT_ACTION_REQUIRED,
+
+              title:
+                'Relief matching needs attention',
+
+              body:
+                `No eligible replacement caretaker was found for a session in contract ${escalationSession.contract.publicCode}. Manual review is required.`,
+
+              data: {
+                contractId:
+                  escalationSession
+                    .contractId,
+
+                contractSessionId:
+                  escalationSession
+                    .id,
+
+                publicCode:
+                  escalationSession
+                    .contract
+                    .publicCode,
+
+                scheduledStartAt:
+                  escalationSession
+                    .scheduledStartAt,
+
+                action:
+                  'MANAGE_RELIEF_MATCHING',
+              },
+
+              referenceType:
+                'CONTRACT_SESSION',
+
+              referenceId:
+                escalationSession.id,
+
+              actionRequired:
+                true,
+
+              sendPush:
+                true,
+            });
+          }
+        }
+      } catch {
+        /*
+         * Matching result remains authoritative.
+         * Escalation delivery is secondary.
+         */
+      }
+
       return {
         success: false,
 
@@ -2196,6 +3122,187 @@ if (
           },
         },
       });
+
+    // RELIEF_PROPOSAL_CLIENT_NOTIFICATION_V1
+    try {
+      const notificationSession =
+        await this.prisma.contractSession.findUnique({
+          where: {
+            id:
+              contractSessionId,
+          },
+
+          select: {
+            id:
+              true,
+
+            contractId:
+              true,
+
+            status:
+              true,
+
+            scheduledStartAt:
+              true,
+
+            proposedReliefCaretakerId:
+              true,
+
+            proposedReliefCaretaker: {
+              select: {
+                id:
+                  true,
+
+                publicCode:
+                  true,
+
+                user: {
+                  select: {
+                    firstName:
+                      true,
+
+                    lastName:
+                      true,
+                  },
+                },
+              },
+            },
+
+            contract: {
+              select: {
+                clientId:
+                  true,
+
+                publicCode:
+                  true,
+              },
+            },
+          },
+        });
+
+      if (
+        notificationSession &&
+        notificationSession.status ===
+          ContractSessionStatus.RELIEF_MATCHING &&
+        notificationSession
+          .proposedReliefCaretakerId
+      ) {
+        const existing =
+          await this.prisma.notification.findFirst({
+            where: {
+              userId:
+                notificationSession
+                  .contract
+                  .clientId,
+
+              type:
+                NotificationType.CONTRACT_RELIEF_REQUIRED,
+
+              referenceType:
+                'CONTRACT_SESSION',
+
+              referenceId:
+                notificationSession.id,
+
+              actionRequired:
+                true,
+            },
+
+            select: {
+              id:
+                true,
+            },
+          });
+
+        if (
+          !existing
+        ) {
+          const proposedName =
+            [
+              notificationSession
+                .proposedReliefCaretaker
+                ?.user
+                .firstName,
+
+              notificationSession
+                .proposedReliefCaretaker
+                ?.user
+                .lastName,
+            ]
+              .filter(
+                Boolean,
+              )
+              .join(' ');
+
+          await this.notifications.create({
+            userId:
+              notificationSession
+                .contract
+                .clientId,
+
+            type:
+              NotificationType.CONTRACT_RELIEF_REQUIRED,
+
+            title:
+              'Replacement caretaker ready',
+
+            body:
+              proposedName
+                ? `${proposedName} is available to replace your caretaker for one session in contract ${notificationSession.contract.publicCode}. Review and approve the replacement.`
+                : `A replacement caretaker is available for one session in contract ${notificationSession.contract.publicCode}. Review and approve the replacement.`,
+
+            data: {
+              contractId:
+                notificationSession
+                  .contractId,
+
+              contractSessionId:
+                notificationSession
+                  .id,
+
+              publicCode:
+                notificationSession
+                  .contract
+                  .publicCode,
+
+              proposedReliefCaretakerId:
+                notificationSession
+                  .proposedReliefCaretakerId,
+
+              proposedReliefCaretakerPublicCode:
+                notificationSession
+                  .proposedReliefCaretaker
+                  ?.publicCode ??
+                null,
+
+              scheduledStartAt:
+                notificationSession
+                  .scheduledStartAt,
+
+              action:
+                'REVIEW_RELIEF_CARETAKER',
+            },
+
+            referenceType:
+              'CONTRACT_SESSION',
+
+            referenceId:
+              notificationSession.id,
+
+            actionRequired:
+              true,
+
+            sendPush:
+              true,
+          });
+        }
+      }
+    } catch {
+      /*
+       * Matching is authoritative.
+       * Push/in-app notification failure must not undo it.
+       */
+    }
 
     return {
       success: true,
@@ -2404,6 +3511,221 @@ if (
           },
         },
       });
+
+    // RELIEF_APPROVAL_NOTIFICATIONS_V1
+    try {
+      /*
+       * Client has completed the relief-review action.
+       */
+      await this.prisma.notification.updateMany({
+        where: {
+          userId,
+
+          type:
+            NotificationType.CONTRACT_RELIEF_REQUIRED,
+
+          referenceType:
+            'CONTRACT_SESSION',
+
+          referenceId:
+            contractSessionId,
+
+          actionRequired:
+            true,
+        },
+
+        data: {
+          actionRequired:
+            false,
+
+          readAt:
+            new Date(),
+        },
+      });
+
+      const finalSession =
+        await this.prisma.contractSession.findUnique({
+          where: {
+            id:
+              contractSessionId,
+          },
+
+          select: {
+            id:
+              true,
+
+            contractId:
+              true,
+
+            scheduledStartAt:
+              true,
+
+            scheduledEndAt:
+              true,
+
+            assignedCaretakerId:
+              true,
+
+            assignedCaretaker: {
+              select: {
+                userId:
+                  true,
+
+                publicCode:
+                  true,
+              },
+            },
+
+            contract: {
+              select: {
+                publicCode:
+                  true,
+              },
+            },
+          },
+        });
+
+      /*
+       * row is the pre-approval session loaded by this method.
+       * Its assignedCaretakerId is therefore the original
+       * caretaker who requested relief.
+       */
+      const originalCaretaker =
+        row.assignedCaretakerId
+          ? await this.prisma.caretakerProfile.findUnique({
+              where: {
+                id:
+                  row.assignedCaretakerId,
+              },
+
+              select: {
+                userId:
+                  true,
+              },
+            })
+          : null;
+
+      if (
+        finalSession &&
+        originalCaretaker?.userId
+      ) {
+        await this.notifications.create({
+          userId:
+            originalCaretaker.userId,
+
+          type:
+            NotificationType.SYSTEM,
+
+          title:
+            'Relief approved',
+
+          body:
+            `Your relief request for contract ${finalSession.contract.publicCode} was approved. You are no longer responsible for this care session.`,
+
+          data: {
+            contractId:
+              finalSession.contractId,
+
+            contractSessionId:
+              finalSession.id,
+
+            publicCode:
+              finalSession
+                .contract
+                .publicCode,
+
+            action:
+              'RELIEF_APPROVED_ORIGINAL_CARETAKER',
+          },
+
+          referenceType:
+            'CONTRACT_SESSION',
+
+          referenceId:
+            finalSession.id,
+
+          actionRequired:
+            false,
+
+          sendPush:
+            true,
+        });
+      }
+
+      if (
+        finalSession
+          ?.assignedCaretaker
+          ?.userId
+      ) {
+        /*
+         * Avoid accidentally notifying the same caretaker twice
+         * if a future workflow ever reuses the same profile.
+         */
+        if (
+          finalSession
+            .assignedCaretaker
+            .userId !==
+          originalCaretaker?.userId
+        ) {
+          await this.notifications.create({
+            userId:
+              finalSession
+                .assignedCaretaker
+                .userId,
+
+            type:
+              NotificationType.SYSTEM,
+
+            title:
+              'Relief care confirmed',
+
+            body:
+              `You are confirmed to provide care for one session in contract ${finalSession.contract.publicCode}.`,
+
+            data: {
+              contractId:
+                finalSession.contractId,
+
+              contractSessionId:
+                finalSession.id,
+
+              publicCode:
+                finalSession
+                  .contract
+                  .publicCode,
+
+              scheduledStartAt:
+                finalSession
+                  .scheduledStartAt,
+
+              scheduledEndAt:
+                finalSession
+                  .scheduledEndAt,
+
+              action:
+                'RELIEF_ASSIGNMENT_CONFIRMED',
+            },
+
+            referenceType:
+              'CONTRACT_SESSION',
+
+            referenceId:
+              finalSession.id,
+
+            actionRequired:
+              false,
+
+            sendPush:
+              true,
+          });
+        }
+      }
+    } catch {
+      /*
+       * Relief approval has already committed.
+       * Notification cleanup/delivery is secondary.
+       */
+    }
 
     return {
       success: true,
@@ -2778,6 +4100,9 @@ if (
 
       excludeCaretakerIds:
         string[];
+
+      preferredCaretakerId?:
+        string | null;
     },
   ) {
     const candidates =
@@ -2829,13 +4154,6 @@ if (
         },
 
         include: {
-          availabilityRules: {
-            where: {
-              active:
-                true,
-            },
-          },
-
           _count: {
             select: {
               primaryContracts:
@@ -2875,34 +4193,16 @@ if (
         candidates
     ) {
       /*
-       * Willingness gate:
+       * Caretaker availability model:
        *
-       * recurring availability rules must cover every requested
-       * contract schedule window.
+       * Caretakers do not maintain recurring working-hour windows.
+       *
+       * Candidate willingness is represented by the caretaker's
+       * operational/availability state above. Actual availability
+       * for this contract is determined by checking every concrete
+       * contract occurrence against the shared schedule authority.
        */
-      const coversSchedule =
-        input.scheduleDays.every(
-          (scheduleDay) =>
-            candidate.availabilityRules.some(
-              (rule) =>
-                rule.dayOfWeek ===
-                  scheduleDay.dayOfWeek &&
-                this.timeWithinRule(
-                  scheduleDay.startTime,
-                  scheduleDay.durationMinutes,
-                  rule.startTime,
-                  rule.endTime,
-                ),
-            ),
-        );
-
-      if (
-        !coversSchedule
-      ) {
-        continue;
-      }
-
-      /*
+/*
        * Schedule authority:
        *
        * Check each real occurrence using the shared exact
@@ -2978,9 +4278,35 @@ if (
       (
         left,
         right,
-      ) =>
-        right.score -
-        left.score,
+      ) => {
+        const leftPreferred =
+          Boolean(
+            input.preferredCaretakerId &&
+            left.id ===
+              input.preferredCaretakerId,
+          );
+
+        const rightPreferred =
+          Boolean(
+            input.preferredCaretakerId &&
+            right.id ===
+              input.preferredCaretakerId,
+          );
+
+        if (
+          leftPreferred !==
+          rightPreferred
+        ) {
+          return leftPreferred
+            ? -1
+            : 1;
+        }
+
+        return (
+          right.score -
+          left.score
+        );
+      },
     );
   }
 
@@ -3332,6 +4658,60 @@ if (
           'Invalid weekday',
         );
     }
+  }
+
+  // ===========================================================================
+  // EXACT CARETAKER / CONTRACT SESSION ACCESS
+  // ===========================================================================
+
+  private async assertCaretakerOwnsContractSession(
+    userId: string,
+    contractId: string,
+    contractSessionId: string,
+  ) {
+    const caretaker =
+      await this.prisma.caretakerProfile.findUnique({
+        where: {
+          userId,
+        },
+
+        select: {
+          id:
+            true,
+        },
+      });
+
+    if (!caretaker) {
+      throw new NotFoundException(
+        'Caretaker profile not found',
+      );
+    }
+
+    const session =
+      await this.prisma.contractSession.findFirst({
+        where: {
+          id:
+            contractSessionId,
+
+          contractId,
+
+          assignedCaretakerId:
+            caretaker.id,
+        },
+
+        select: {
+          id:
+            true,
+        },
+      });
+
+    if (!session) {
+      throw new ForbiddenException(
+        'You are not the caretaker assigned to this care session',
+      );
+    }
+
+    return caretaker;
   }
 
   // ===========================================================================

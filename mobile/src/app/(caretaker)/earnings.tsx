@@ -1,7 +1,8 @@
 import { typography as careTypography } from '@/design/typography';
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  AppState,
   Linking,
   Modal,
   Pressable,
@@ -88,6 +89,7 @@ export default function CareTakerEarningsScreen() {
   const [expandedId, setExpandedId] =
     useState<string | null>(null);
   const [error, setError] = useState('');
+  const checkoutOpenedRef = useRef(false);
 
   const load = useCallback(async () => {
     try {
@@ -119,6 +121,20 @@ export default function CareTakerEarningsScreen() {
     }, [load]),
   );
 
+  useEffect(() => {
+    const subscription = AppState.addEventListener(
+      'change',
+      state => {
+        if (state === 'active' && checkoutOpenedRef.current) {
+          checkoutOpenedRef.current = false;
+          void load();
+        }
+      },
+    );
+
+    return () => subscription.remove();
+  }, [load]);
+
   async function beginCareTakePayment(email?: string) {
     if (paying) return;
     setPaying(true);
@@ -140,6 +156,7 @@ export default function CareTakerEarningsScreen() {
       }
 
       setEmailModal(false);
+      checkoutOpenedRef.current = true;
       await Linking.openURL(url);
     } catch (e: unknown) {
       if (
@@ -512,7 +529,7 @@ export default function CareTakerEarningsScreen() {
               Payment receipt email
             </Text>
             <Text style={styles.helper}>
-              Flutterwave requires an email address for this
+              The payment provider requires an email address for this
               Mobile Money transaction. This does not change
               your CareTake account email.
             </Text>

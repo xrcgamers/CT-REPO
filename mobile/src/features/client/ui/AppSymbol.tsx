@@ -5,6 +5,7 @@ export type AppSymbolName =
   | 'recent'
   | 'contracts'
   | 'pulse'
+  | 'care'
   | 'person'
   | 'clock'
   | 'location'
@@ -19,6 +20,7 @@ const names = {
   recent: { ios: 'clock.fill', android: 'history', web: 'history' },
   contracts: { ios: 'doc.text.fill', android: 'description', web: 'description' },
   pulse: { ios: 'waveform.path.ecg', android: 'ecg_heart', web: 'ecg_heart' },
+  care: { ios: 'heart.fill', android: 'favorite', web: 'favorite' },
   person: { ios: 'person.fill', android: 'person', web: 'person' },
   clock: { ios: 'clock', android: 'schedule', web: 'schedule' },
   location: { ios: 'location.fill', android: 'location_on', web: 'location_on' },

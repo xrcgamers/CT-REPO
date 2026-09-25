@@ -13,6 +13,7 @@ import {
   UserStatus,
 } from '@prisma/client';
 
+import { CareCircleAuthorizationService } from '../care-circle/care-circle-authorization.service';
 import { haversineDistanceMeters } from '../matching/geo.util';
 import { CreateCareRecipientDto } from './dto/create-care-recipient.dto';
 import { UpdateCareRecipientDto } from './dto/update-care-recipient.dto';
@@ -21,7 +22,10 @@ import { UpdateServiceLocationDto } from './dto/update-service-location.dto';
 
 @Injectable()
 export class ClientService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly careCircleAuthorization: CareCircleAuthorizationService,
+  ) {}
 
   private formatDistanceLabel(
   distanceMeters: number,
@@ -86,8 +90,8 @@ export class ClientService {
     const recipients =
       await this.prisma.careRecipient.findMany({
         where: {
-          clientId: userId,
           deletedAt: null,
+          ...this.careCircleAuthorization.recipientAccessWhere(userId),
         },
         orderBy: {
           createdAt: 'desc',
@@ -324,29 +328,94 @@ export class ClientService {
     userId: string,
     dto: CreateCareRecipientDto,
   ) {
+    const firstName =
+      dto.firstName.trim();
+
+    const lastName =
+      dto.lastName?.trim() || null;
+
+    const dateOfBirth =
+      dto.dateOfBirth
+        ? new Date(dto.dateOfBirth)
+        : null;
+
+    /*
+     * A name by itself is not a safe identity key.
+     * Only automatically reuse an existing direct-client
+     * recipient when DOB is also supplied and agrees.
+     */
+    if (dateOfBirth) {
+      const existing =
+        await this.prisma.careRecipient.findMany({
+          where: {
+            clientId: userId,
+            deletedAt: null,
+            dateOfBirth,
+          },
+          orderBy: {
+            updatedAt: 'desc',
+          },
+        });
+
+      const normalizedFirst =
+        firstName.toLocaleLowerCase();
+
+      const normalizedLast =
+        (lastName ?? '')
+          .toLocaleLowerCase();
+
+      const duplicate =
+        existing.find(
+          item =>
+            item.firstName
+              .trim()
+              .toLocaleLowerCase() ===
+              normalizedFirst &&
+            (item.lastName ?? '')
+              .trim()
+              .toLocaleLowerCase() ===
+              normalizedLast,
+        );
+
+      if (duplicate) {
+        return {
+          success: true,
+          message:
+            'Existing care recipient reused',
+          data: duplicate,
+        };
+      }
+    }
+
     const recipient =
       await this.prisma.careRecipient.create({
         data: {
           clientId: userId,
-          firstName: dto.firstName.trim(),
-          lastName: dto.lastName?.trim(),
-          dateOfBirth: dto.dateOfBirth
-            ? new Date(dto.dateOfBirth)
-            : undefined,
+          firstName,
+          lastName:
+            lastName ?? undefined,
+          dateOfBirth:
+            dateOfBirth ?? undefined,
           gender: dto.gender,
-          relationship: dto.relationship?.trim(),
-          medicalNotes: dto.medicalNotes?.trim(),
-          allergies: dto.allergies?.trim(),
+          relationship:
+            dto.relationship?.trim(),
+          medicalNotes:
+            dto.medicalNotes?.trim(),
+          allergies:
+            dto.allergies?.trim(),
           emergencyInstructions:
             dto.emergencyInstructions?.trim(),
-          specialNeeds: dto.specialNeeds?.trim(),
-          isActive: dto.isActive ?? true,
+          specialNeeds:
+            dto.specialNeeds?.trim(),
+          isActive:
+            dto.isActive ?? true,
         },
       });
 
     return {
       success: true,
-      message: 'Care recipient created successfully',
+      message:
+        'Care recipient created successfully',
       data: recipient,
     };
   }
@@ -356,7 +425,7 @@ export class ClientService {
     recipientId: string,
     dto: UpdateCareRecipientDto,
   ) {
-    await this.assertRecipientOwnership(
+    await this.careCircleAuthorization.requireRecipientAccess(
       userId,
       recipientId,
     );
@@ -478,26 +547,128 @@ export class ClientService {
     userId: string,
     dto: CreateServiceLocationDto,
   ) {
+    const label =
+      dto.label?.trim() || null;
+
+    const addressText =
+      dto.addressText.trim();
+
+    const providerPlaceId =
+      dto.providerPlaceId?.trim() || null;
+
+    /*
+     * Provider place IDs are the strongest available
+     * persisted place identity.
+     */
+    if (providerPlaceId) {
+      const providerMatch =
+        await this.prisma.serviceLocation.findFirst({
+          where: {
+            ownerId: userId,
+            providerPlaceId,
+          },
+          orderBy: {
+            updatedAt: 'desc',
+          },
+        });
+
+      if (providerMatch) {
+        return {
+          success: true,
+          message:
+            'Existing service location reused',
+          data: providerMatch,
+        };
+      }
+    }
+
+    /*
+     * Distance by itself is NOT identity. Two households
+     * can be close together.
+     *
+     * For non-provider locations, require normalized
+     * address agreement as supporting evidence, then
+     * require coordinates to be within 2 km.
+     */
+    const candidates =
+      await this.prisma.serviceLocation.findMany({
+        where: {
+          ownerId: userId,
+        },
+        orderBy: {
+          updatedAt: 'desc',
+        },
+      });
+
+    const normalizedAddress =
+      addressText
+        .trim()
+        .toLocaleLowerCase()
+        .replace(/\s+/g, ' ');
+
+    const nearbyDuplicate =
+      candidates.find(
+        item => {
+          const candidateAddress =
+            item.addressText
+              .trim()
+              .toLocaleLowerCase()
+              .replace(/\s+/g, ' ');
+
+          if (
+            candidateAddress !==
+            normalizedAddress
+          ) {
+            return false;
+          }
+
+          return (
+            haversineDistanceMeters(
+              dto.latitude,
+              dto.longitude,
+              item.latitude,
+              item.longitude,
+            ) <= 2_000
+          );
+        },
+      );
+
+    if (nearbyDuplicate) {
+      return {
+        success: true,
+        message:
+          'Existing service location reused',
+        data: nearbyDuplicate,
+      };
+    }
+
     const location =
       await this.prisma.serviceLocation.create({
         data: {
           ownerId: userId,
-          label: dto.label?.trim(),
-          addressText: dto.addressText.trim(),
+          label:
+            label ?? undefined,
+          addressText,
           city: dto.city?.trim(),
-          district: dto.district?.trim(),
-          region: dto.region?.trim(),
-          country: dto.country?.trim() || 'Uganda',
+          district:
+            dto.district?.trim(),
+          region:
+            dto.region?.trim(),
+          country:
+            dto.country?.trim() ||
+            'Uganda',
           latitude: dto.latitude,
           longitude: dto.longitude,
           providerPlaceId:
-            dto.providerPlaceId?.trim(),
+            providerPlaceId ??
+            undefined,
         },
       });
 
     return {
       success: true,
-      message: 'Service location created successfully',
+      message:
+        'Service location created successfully',
       data: location,
     };
   }

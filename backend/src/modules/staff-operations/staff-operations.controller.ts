@@ -96,6 +96,13 @@ export class StaffOperationsController {
     return this.service.listBookings(dto);
   }
 
+  @Get('bookings/:bookingId')
+  getBookingDetail(
+    @Param('bookingId') bookingId: string,
+  ) {
+    return this.service.getBookingDetail(bookingId);
+  }
+
   @Get('live-operations')
   liveOperations() {
     return this.service.liveOperations();
@@ -143,6 +150,16 @@ export class StaffOperationsController {
     return this.service.listComplaints(dto);
   }
 
+  @Get('complaints/:complaintId')
+  @StaffPermissions(
+    StaffPermission.COMPLAINT_MANAGE,
+  )
+  getComplaintDetail(
+    @Param('complaintId') complaintId: string,
+  ) {
+    return this.service.getComplaintDetail(complaintId);
+  }
+
   @Patch('complaints/:complaintId')
   @StaffPermissions(
     StaffPermission.COMPLAINT_MANAGE,
@@ -179,6 +196,16 @@ export class StaffOperationsController {
     dto: StaffSearchDto,
   ) {
     return this.service.listIncidents(dto);
+  }
+
+  @Get('incidents/:incidentId')
+  @StaffPermissions(
+    StaffPermission.INCIDENT_REVIEW,
+  )
+  getIncidentDetail(
+    @Param('incidentId') incidentId: string,
+  ) {
+    return this.service.getIncidentDetail(incidentId);
   }
 
   @Patch('incidents/:incidentId')

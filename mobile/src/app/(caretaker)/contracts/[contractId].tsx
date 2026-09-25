@@ -27,6 +27,7 @@ import {
 import {
   acceptCaretakerContract,
   acceptContractTimeChange,
+  declineContractTimeChange,
   declineCaretakerContract,
   getCaretakerContract,
   matchContractRelief,
@@ -37,6 +38,10 @@ import type {
   CaretakerContractDetail,
   CaretakerContractSession,
 } from '@/lib/caretaker-contracts-api';
+
+import {
+  KeepOriginalScheduleSheet,
+} from '@/features/contracts/schedule/KeepOriginalScheduleSheet';
 
 import {
   mobileTheme as theme,
@@ -209,6 +214,7 @@ function SessionCard({
   session,
   busy,
   onAcceptTimeChange,
+  onDeclineTimeChange,
   onRelief,
   onOpenActiveCare,
 }: {
@@ -218,6 +224,9 @@ function SessionCard({
   busy: boolean;
 
   onAcceptTimeChange:
+    () => void;
+
+  onDeclineTimeChange:
     () => void;
 
   onRelief:
@@ -340,6 +349,27 @@ function SessionCard({
               }
             >
               Accept time change
+            </Text>
+          </Pressable>
+
+          <Pressable
+            disabled={busy}
+            accessibilityRole="button"
+            onPress={
+              onDeclineTimeChange
+            }
+            style={[
+              styles.reliefButton,
+              busy &&
+                styles.disabled,
+            ]}
+          >
+            <Text
+              style={
+                styles.reliefButtonText
+              }
+            >
+              Keep original schedule
             </Text>
           </Pressable>
         </View>
@@ -474,6 +504,14 @@ export default function CaretakerContractDetailScreen() {
   ] = useState('');
 
   const [
+    declineSessionId,
+    setDeclineSessionId,
+  ] =
+    useState<
+      string | null
+    >(null);
+
+  const [
     reliefSessionId,
     setReliefSessionId,
   ] = useState<
@@ -559,9 +597,36 @@ export default function CaretakerContractDetailScreen() {
       return;
     }
 
+    const message =
+      'Accepting confirms you as the primary caretaker for this recurring care schedule.';
+
+    const browserConfirm = (
+      globalThis as {
+        confirm?: (
+          message: string,
+        ) => boolean;
+      }
+    ).confirm;
+
+    if (
+      typeof browserConfirm ===
+      'function'
+    ) {
+      const confirmed =
+        browserConfirm(
+          `Accept care contract?\n\n${message}`,
+        );
+
+      if (confirmed) {
+        void performAccept();
+      }
+
+      return;
+    }
+
     Alert.alert(
       'Accept care contract?',
-      'Accepting confirms you as the primary caretaker for this recurring care schedule.',
+      message,
       [
         {
           text: 'Not yet',
@@ -574,6 +639,9 @@ export default function CaretakerContractDetailScreen() {
           },
         },
       ],
+      {
+        cancelable: true,
+      },
     );
   }
 
@@ -772,6 +840,67 @@ export default function CaretakerContractDetailScreen() {
       );
     } finally {
       setBusy(false);
+    }
+  }
+
+  function declineTimeChange(
+    sessionId: string,
+  ) {
+    if (busy) {
+      return;
+    }
+
+    setDeclineSessionId(
+      sessionId,
+    );
+  }
+
+  async function submitTimeChangeDecline(
+    reason: string,
+  ) {
+    if (
+      !contract ||
+      !declineSessionId ||
+      busy
+    ) {
+      return;
+    }
+
+    setBusy(
+      true,
+    );
+
+    setError(
+      '',
+    );
+
+    try {
+      await declineContractTimeChange(
+        contract.id,
+        declineSessionId,
+        reason,
+      );
+
+      setDeclineSessionId(
+        null,
+      );
+
+      await load();
+
+      Alert.alert(
+        'Original schedule kept',
+        'Your message was sent to the client.',
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'The schedule response could not be sent.',
+      );
+    } finally {
+      setBusy(
+        false,
+      );
     }
   }
 
@@ -1390,6 +1519,11 @@ export default function CaretakerContractDetailScreen() {
                         session.id,
                       )
                     }
+                    onDeclineTimeChange={() =>
+                      void declineTimeChange(
+                        session.id,
+                      )
+                    }
                     onRelief={() =>
                       openRelief(
                         session.id,
@@ -1550,6 +1684,27 @@ export default function CaretakerContractDetailScreen() {
           </View>
         </View>
       </Modal>
+
+      <KeepOriginalScheduleSheet
+        visible={
+          Boolean(
+            declineSessionId,
+          )
+        }
+        busy={
+          busy
+        }
+        onClose={() =>
+          setDeclineSessionId(
+            null,
+          )
+        }
+        onSubmit={reason =>
+          void submitTimeChangeDecline(
+            reason,
+          )
+        }
+      />
     </>
   );
 }
@@ -1587,6 +1742,7 @@ function DetailRow({
         {value}
       </Text>
     </View>
+
   );
 }
 

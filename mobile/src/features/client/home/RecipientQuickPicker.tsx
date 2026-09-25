@@ -1,3 +1,4 @@
+import { useCaretakeTheme } from '@/hooks/use-caretake-theme';
 import {
   Pressable,
   ScrollView,
@@ -6,7 +7,6 @@ import {
   View,
 } from 'react-native';
 
-import { mobileTheme as theme } from '@/design';
 import type { CareRecipient } from '@/types/booking';
 
 const MAX_VISIBLE_RECIPIENTS = 4;
@@ -22,6 +22,8 @@ export function RecipientQuickPicker({
   onSomeoneElse: () => void;
   onViewAll?: () => void;
 }) {
+  const theme = useCaretakeTheme();
+  const styles = createStyles(theme);
   const active = recipients.filter(
     item => item.isActive !== false,
   );
@@ -82,7 +84,7 @@ export function RecipientQuickPicker({
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(theme: ReturnType<typeof useCaretakeTheme>) { return StyleSheet.create({
   heading: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -143,4 +145,4 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     width: 68,
   },
-});
+}); }

@@ -17,6 +17,7 @@ type Candidate = {
   status: string;
   duplicateReviewStatus: string;
   serviceEligibilities?: Array<{ serviceType: string }>;
+  requestedServices?: Array<{ serviceType: string }>;
   agreements?: Array<{ status: string }>;
 };
 
@@ -39,6 +40,7 @@ export default function CandidatesPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [showAdd, setShowAdd] = useState(false);
+  const [selected, setSelected] = useState<string[]>([]);
 
   const [form, setForm] = useState({
     interviewReference: '',
@@ -106,6 +108,10 @@ export default function CandidatesPage() {
       );
     }
 
+    if (!form.serviceTypes.length) {
+      throw new Error('Select at least one service to assess.');
+    }
+
     await caretakerIntakeApi.createCandidate({
       interviewReference: form.interviewReference.trim(),
       interviewAt: form.interviewAt,
@@ -137,6 +143,31 @@ export default function CandidatesPage() {
   }
 }
 
+  async function bulkAccept() {
+    if (!selected.length) return;
+    if (!confirm(`Accept and register ${selected.length} ready candidate(s)?`)) return;
+    setBusy(true);
+    setError('');
+    try {
+      const result = await caretakerIntakeApi.bulkAcceptV2Candidates(selected);
+      const accepted = result?.data?.accepted ?? 0;
+      const failed = result?.data?.failed ?? 0;
+      alert(`Bulk acceptance complete. Accepted: ${accepted}. Failed: ${failed}.`);
+      setSelected([]);
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Bulk acceptance failed');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function toggleSelected(id: string) {
+    setSelected((current) =>
+      current.includes(id) ? current.filter((x) => x !== id) : [...current, id],
+    );
+  }
+
   function toggleService(serviceType: string) {
     setForm((current) => ({
       ...current,
@@ -149,7 +180,7 @@ export default function CandidatesPage() {
   return (
     <StaffShell
       title="Caretakers"
-      subtitle="Passed candidates are people who already completed the physical interview."
+      subtitle="Candidate intake, review, eligibility and caretaker activation."
     >
       <CaretakerIntakeNav />
 
@@ -167,10 +198,14 @@ export default function CandidatesPage() {
           style={{ padding: 10 }}
         >
           <option value="">All statuses</option>
-          <option value="ENTERED">Entered</option>
-          <option value="NEEDS_REVIEW">Needs review</option>
-          <option value="READY_TO_REGISTER">Ready to register</option>
+          <option value="DRAFT">Draft</option>
+          <option value="IN_REVIEW">In review</option>
+          <option value="READY_FOR_DECISION">Ready for decision</option>
+          <option value="REJECTED">Rejected</option>
           <option value="REGISTERED">Registered</option>
+          <option value="ENTERED">Entered (legacy)</option>
+          <option value="NEEDS_REVIEW">Needs review (legacy)</option>
+          <option value="READY_TO_REGISTER">Ready to register (legacy)</option>
         </select>
 
         <button onClick={() => setShowAdd((v) => !v)}>
@@ -178,6 +213,10 @@ export default function CandidatesPage() {
         </button>
 
         <Link href="/caretakers/imports">Import Excel</Link>
+
+        <button disabled={busy || selected.length === 0} onClick={bulkAccept}>
+          {busy ? 'Working...' : `Accept selected (${selected.length})`}
+        </button>
       </div>
 
       {error ? <p style={{ color: 'crimson' }}>{error}</p> : null}
@@ -236,7 +275,7 @@ export default function CandidatesPage() {
           />
 
           <fieldset style={{ gridColumn: '1 / -1' }}>
-            <legend>Approved service categories</legend>
+            <legend>Services to assess</legend>
             <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
               {SERVICES.map((service) => (
                 <label key={service}>
@@ -252,21 +291,21 @@ export default function CandidatesPage() {
           </fieldset>
 
           <button disabled={busy} type="submit">
-            {busy ? 'Saving…' : 'Save Candidate'}
+            {busy ? 'Saving�?�' : 'Save Candidate'}
           </button>
         </form>
       ) : null}
 
       {loading ? (
-        <p>Loading candidates…</p>
+        <p>Loading candidates�?�</p>
       ) : filtered.length === 0 ? (
-        <p>No passed candidates found.</p>
+        <p>No candidates found.</p>
       ) : (
         <div style={{ overflowX: 'auto' }}>
           <table style={{ width: '100%', borderCollapse: 'collapse' }}>
             <thead>
               <tr>
-                {['Name', 'Interview Ref', 'Phone', 'Services', 'Agreement', 'Status', ''].map(
+                {['Select', 'Name', 'Interview Ref', 'Phone', 'Services', 'Agreement', 'Status', ''].map(
                   (heading) => (
                     <th
                       key={heading}
@@ -286,12 +325,23 @@ export default function CandidatesPage() {
               {filtered.map((item) => (
                 <tr key={item.id}>
                   <td style={{ padding: 10 }}>
+                    <input
+                      type="checkbox"
+                      aria-label={`Select ${item.firstName} ${item.lastName}`}
+                      checked={selected.includes(item.id)}
+                      disabled={busy || item.status === 'REGISTERED'}
+                      onChange={() => toggleSelected(item.id)}
+                    />
+                  </td>
+                  <td style={{ padding: 10 }}>
                     {item.firstName} {item.lastName}
                   </td>
                   <td style={{ padding: 10 }}>{item.interviewReference}</td>
                   <td style={{ padding: 10 }}>{item.phone}</td>
                   <td style={{ padding: 10 }}>
-                    {(item.serviceEligibilities ?? [])
+                    {(item.requestedServices?.length
+                      ? item.requestedServices
+                      : item.serviceEligibilities ?? [])
                       .map((x) => label(x.serviceType))
                       .join(', ') || 'Not set'}
                   </td>

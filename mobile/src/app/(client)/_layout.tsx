@@ -8,11 +8,12 @@ import {
 } from 'react-native';
 
 import { useAuth } from '@/context/auth-context';
-import { mobileTheme as theme } from '@/design';
+import { useCaretakeTheme } from '@/hooks/use-caretake-theme';
 import { ClientGlassTabBar } from '@/features/client/components/ClientGlassTabBar';
 import { ClientBookingDraftProvider } from '@/features/client/drafts/ClientBookingDrafts';
 
 export default function ClientLayout() {
+  const theme = useCaretakeTheme();
   const { ready, session } =
     useAuth();
 
@@ -34,7 +35,7 @@ export default function ClientLayout() {
 
   return (
     <ClientBookingDraftProvider>
-      <View style={styles.root}>
+      <View style={[styles.root, { backgroundColor: theme.colors.background }]}>
         <Tabs
           initialRouteName="home"
           tabBar={props => (
@@ -208,18 +209,11 @@ export default function ClientLayout() {
               href: null,
             }}
           />
-        </Tabs>
+</Tabs>
 
       </View>
     </ClientBookingDraftProvider>
   );
 }
 
-const styles =
-  StyleSheet.create({
-    root: {
-      flex: 1,
-      backgroundColor:
-        theme.colors.background,
-    },
-  });
+const styles = StyleSheet.create({ root: { flex: 1 } });

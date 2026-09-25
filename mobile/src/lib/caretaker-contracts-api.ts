@@ -59,10 +59,23 @@ export type CaretakerContractSession = {
 
   assignedCaretakerId?: string | null;
 
+  /*
+   * Backend authoritative pending schedule-change field.
+   */
+  requestedStartAt?: string | null;
+
+  /*
+   * UI aliases populated by normalizeContractSession().
+   */
   proposedStartAt?: string | null;
   proposedEndAt?: string | null;
+  timeChangeRequestedAt?: string | null;
+  timeChangeAcceptedAt?: string | null;
+  timeChangeRejectedAt?: string | null;
+  timeChangeRejectionReason?: string | null;
 
   reliefRequestedAt?: string | null;
+  reliefRequestReason?: string | null;
   reliefApprovedAt?: string | null;
   proposedReliefCaretakerId?: string | null;
   isReliefCaretaker?: boolean;
@@ -127,6 +140,86 @@ export type CaretakerContractSummary = {
 export type CaretakerContractDetail =
   CaretakerContractSummary;
 
+function normalizeContractSession(
+  session:
+    CaretakerContractSession,
+): CaretakerContractSession {
+  const requestedStartAt =
+    session.requestedStartAt ??
+    session.proposedStartAt ??
+    null;
+
+  let proposedEndAt =
+    session.proposedEndAt ??
+    null;
+
+  if (
+    requestedStartAt &&
+    !proposedEndAt
+  ) {
+    const currentStart =
+      new Date(
+        session.scheduledStartAt,
+      );
+
+    const currentEnd =
+      new Date(
+        session.scheduledEndAt,
+      );
+
+    const requestedStart =
+      new Date(
+        requestedStartAt,
+      );
+
+    const durationMs =
+      currentEnd.getTime() -
+      currentStart.getTime();
+
+    if (
+      !Number.isNaN(
+        requestedStart.getTime(),
+      ) &&
+      Number.isFinite(
+        durationMs,
+      ) &&
+      durationMs > 0
+    ) {
+      proposedEndAt =
+        new Date(
+          requestedStart.getTime() +
+            durationMs,
+        ).toISOString();
+    }
+  }
+
+  return {
+    ...session,
+
+    requestedStartAt,
+
+    proposedStartAt:
+      requestedStartAt,
+
+    proposedEndAt,
+  };
+}
+
+function normalizeCaretakerContract<
+  T extends CaretakerContractSummary
+>(
+  contract: T,
+): T {
+  return {
+    ...contract,
+
+    sessions:
+      contract.sessions.map(
+        normalizeContractSession,
+      ),
+  };
+}
+
 type ApiEnvelope<T> = {
   success: boolean;
   message?: string;
@@ -143,7 +236,12 @@ export async function listCaretakerContracts() {
       '/mobile/caretaker/contracts',
     );
 
-  return response.data ?? [];
+  return (
+    response.data ??
+    []
+  ).map(
+    normalizeCaretakerContract,
+  );
 }
 
 export async function getCaretakerContract(
@@ -158,7 +256,9 @@ export async function getCaretakerContract(
       )}`,
     );
 
-  return response.data;
+  return normalizeCaretakerContract(
+    response.data,
+  );
 }
 
 export async function acceptCaretakerContract(
@@ -210,6 +310,31 @@ export async function acceptContractTimeChange(
     )}/accept-time-change`,
     {
       method: 'POST',
+    },
+  );
+}
+
+export async function declineContractTimeChange(
+  contractId: string,
+  contractSessionId: string,
+  reason = '',
+) {
+  return authenticatedRequest<
+    ApiEnvelope<unknown>
+  >(
+    `/mobile/contracts/${encodeURIComponent(
+      contractId,
+    )}/sessions/${encodeURIComponent(
+      contractSessionId,
+    )}/decline-time-change`,
+    {
+      method: 'POST',
+
+      body:
+        JSON.stringify({
+          reason:
+            reason.trim(),
+        }),
     },
   );
 }

@@ -37,6 +37,7 @@ import { StaffFinanceModule } from './modules/staff-finance/staff-finance.module
 import { StaffContractsModule } from './modules/staff-contracts/staff-contracts.module';
 import { StaffManagementModule } from './modules/staff-management/staff-management.module';
 import { SchedulingModule } from './modules/scheduling/scheduling.module';
+import { CareCircleModule } from './modules/care-circle/care-circle.module';
 
 @Module({
   imports: [
@@ -76,6 +77,7 @@ import { SchedulingModule } from './modules/scheduling/scheduling.module';
     MatchingModule,
     SessionModule,
     ActivitiesModule,
+    CareCircleModule,
 
     // Pricing and payments
     PricingModule,

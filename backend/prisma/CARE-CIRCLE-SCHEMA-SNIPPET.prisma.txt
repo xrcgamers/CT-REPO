@@ -1,0 +1,63 @@
+enum CareCircleInvitationStatus {
+  PENDING
+  ACCEPTED
+  DECLINED
+  REVOKED
+  EXPIRED
+}
+
+model CareCircleMembership {
+  id                String   @id @default(cuid())
+  careRecipientId   String
+  memberUserId      String
+  invitedByUserId   String
+  acceptedAt        DateTime @default(now())
+  revokedAt         DateTime?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  careRecipient CareRecipient @relation(fields: [careRecipientId], references: [id], onDelete: Cascade)
+  memberUser    User          @relation("CareCircleMember", fields: [memberUserId], references: [id], onDelete: Cascade)
+  invitedByUser User          @relation("CareCircleInvitedBy", fields: [invitedByUserId], references: [id], onDelete: Restrict)
+
+  @@unique([careRecipientId, memberUserId])
+  @@index([memberUserId])
+  @@index([careRecipientId])
+  @@map("care_circle_memberships")
+}
+
+model CareCircleInvitation {
+  id                String                     @id @default(cuid())
+  careRecipientId   String
+  invitedByUserId   String
+  invitedUserId     String?
+  inviteeEmail      String?
+  inviteePhone      String?
+  status            CareCircleInvitationStatus @default(PENDING)
+  expiresAt         DateTime
+  acceptedAt        DateTime?
+  declinedAt        DateTime?
+  revokedAt         DateTime?
+  createdAt         DateTime                   @default(now())
+  updatedAt         DateTime                   @updatedAt
+
+  careRecipient CareRecipient @relation(fields: [careRecipientId], references: [id], onDelete: Cascade)
+  invitedByUser User          @relation("CareCircleInvitationCreator", fields: [invitedByUserId], references: [id], onDelete: Restrict)
+  invitedUser    User?         @relation("CareCircleInvitationTarget", fields: [invitedUserId], references: [id], onDelete: SetNull)
+
+  @@index([careRecipientId])
+  @@index([invitedUserId, status])
+  @@index([inviteeEmail, status])
+  @@index([inviteePhone, status])
+  @@map("care_circle_invitations")
+}
+
+ADD INSIDE model CareRecipient:
+  careCircleMemberships CareCircleMembership[]
+  careCircleInvitations CareCircleInvitation[]
+
+ADD INSIDE model User:
+  careCircleMemberships         CareCircleMembership[] @relation("CareCircleMember")
+  careCircleMembershipInvites   CareCircleMembership[] @relation("CareCircleInvitedBy")
+  careCircleInvitationsCreated  CareCircleInvitation[] @relation("CareCircleInvitationCreator")
+  careCircleInvitationsReceived CareCircleInvitation[] @relation("CareCircleInvitationTarget")

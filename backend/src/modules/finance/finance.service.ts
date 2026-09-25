@@ -36,6 +36,7 @@ import {
 import {
   COMMISSION_DUE_DAYS,
 } from './finance.constants';
+import { calculateActualBookingCharge } from './actual-booking-charge';
 
 @Injectable()
 export class FinanceService {
@@ -182,6 +183,32 @@ export class FinanceService {
       include: { booking: { include: { pricingSnapshot: true } } },
     });
     if (!session) throw new NotFoundException({ code: 'SESSION_NOT_FOUND', message: 'We could not find this care session.' });
+
+    /*
+     * Contract care is settled through ContractBillingPeriod.
+     *
+     * Never create an individual per-session payment record for a
+     * materialized contract occurrence.
+     *
+     * Care completion and contract payment settlement are separate:
+     *
+     *   ContractSession completes operationally
+     *   -> weekly billing period closes
+     *   -> client pays caretaker
+     *   -> caretaker confirms weekly receipt
+     */
+    if (
+      session.booking.contractSessionId ||
+      session.booking.contractId
+    ) {
+      throw new BadRequestException({
+        code:
+          'CONTRACT_SESSION_USES_WEEKLY_BILLING',
+
+        message:
+          'Contract care is paid through the weekly contract bill after the billing week concludes.',
+      });
+    }
     if (session.caretakerId !== caretaker.id) {
       throw new ForbiddenException({ code: 'PAYMENT_RECEIPT_NOT_ASSIGNED', message: 'Only the assigned caretaker can confirm payment for this session.' });
     }
@@ -190,11 +217,21 @@ export class FinanceService {
     }
     const snapshot = session.booking.pricingSnapshot;
     if (!snapshot) throw new BadRequestException({ code: 'PAYMENT_AMOUNT_UNAVAILABLE', message: 'The confirmed booking amount is not available yet.' });
-    const expectedAmount = snapshot.finalAmount;
+    if (session.actualWorkedSeconds == null) {
+      throw new BadRequestException({
+        code: 'ACTUAL_CARE_DURATION_UNAVAILABLE',
+        message: 'The actual care duration is not finalized yet.',
+      });
+    }
+    const charge = calculateActualBookingCharge(
+      snapshot,
+      session.actualWorkedSeconds,
+    );
+    const expectedAmount = charge.finalAmount;
     if (dto.declaredAmount !== expectedAmount) {
       throw new BadRequestException({
         code: 'PHYSICAL_PAYMENT_AMOUNT_MISMATCH',
-        message: `Confirm the full booking amount of ${expectedAmount} ${snapshot.currency}.`,
+        message: `Confirm the final actual-care amount of ${expectedAmount} ${snapshot.currency}.`,
       });
     }
 
@@ -240,11 +277,17 @@ export class FinanceService {
   private paymentEconomicsFromSnapshot(snapshot: {
     finalAmount: number;
     calculationDetails: unknown;
-  } | null | undefined) {
+  } | null | undefined, settledClientTotal?: number) {
     const details = (snapshot?.calculationDetails ?? {}) as Record<string, unknown>;
-    const clientTotal = Math.max(0, Number(snapshot?.finalAmount ?? 0));
-    const careAmount = Math.max(0, Number(details.careAmount ?? clientTotal));
+    const estimatedClientTotal = Math.max(0, Number(snapshot?.finalAmount ?? 0));
     const clientTransportAmount = Math.max(0, Number(details.clientTransportAmount ?? 0));
+    const clientTotal = Math.max(
+      0,
+      Number(settledClientTotal ?? estimatedClientTotal),
+    );
+    const careAmount = settledClientTotal == null
+      ? Math.max(0, Number(details.careAmount ?? clientTotal))
+      : Math.max(0, clientTotal - clientTransportAmount);
     const subsidyAmount = Math.max(0, Number(details.caretakeTransportSubsidy ?? details.subsidyAmount ?? 0));
     const caretakerTransportAllowance = Math.max(
       0,
@@ -367,6 +410,7 @@ export class FinanceService {
 
     const economics = this.paymentEconomicsFromSnapshot(
       payment.booking?.pricingSnapshot,
+      payment.declaredAmount,
     );
 
     const commissionPolicy =

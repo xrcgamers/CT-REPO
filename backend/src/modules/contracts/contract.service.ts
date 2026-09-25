@@ -16,6 +16,9 @@ import {
   PriceCalculationType,
   PricingPolicyStatus,
   Prisma,
+
+  CaretakerStatus,
+  UserStatus,
 } from '@prisma/client';
 import { randomBytes } from 'crypto';
 
@@ -169,6 +172,51 @@ export class ContractService {
       });
     }
 
+    if (dto.preferredCaretakerId) {
+      const preferred =
+        await this.prisma.clientFavouriteCaretaker.findFirst({
+          where: {
+            clientId,
+
+            caretakerId:
+              dto.preferredCaretakerId,
+
+            caretaker: {
+              operationalStatus:
+                CaretakerStatus.ACTIVE,
+
+              user: {
+                status:
+                  UserStatus.ACTIVE,
+                deletedAt: null,
+              },
+
+              services: {
+                some: {
+                  serviceType:
+                    dto.serviceType,
+                  active: true,
+                },
+              },
+            },
+          },
+
+          select: {
+            caretakerId: true,
+          },
+        });
+
+      if (!preferred) {
+        throw new BadRequestException({
+          code:
+            'PREFERRED_CARETAKER_NOT_AVAILABLE',
+
+          message:
+            'This preferred caretaker is not currently available for this service. You can continue without a specific caretaker preference.',
+        });
+      }
+    }
+
     const requestedActivities = [
       ...new Set(
         dto.activityNames
@@ -257,33 +305,11 @@ export class ContractService {
       ContractScheduleInput[] =
         dto.scheduleDays.map(
           (day) => {
-            const startMinutes =
-              this.minutes(
+            const durationMinutes =
+              this.careWindowDurationMinutes(
                 day.startTime,
-              );
-
-            const endMinutes =
-              this.minutes(
                 day.endTime,
               );
-
-            if (
-              endMinutes <=
-              startMinutes
-            ) {
-              throw new BadRequestException({
-                code:
-                  'CONTRACT_DAILY_TIME_INVALID',
-                message:
-                  `Choose an end time after the start time for ${this.friendlyDay(
-                    day.dayOfWeek,
-                  )}.`,
-              });
-            }
-
-            const durationMinutes =
-              endMinutes -
-              startMinutes;
 
             if (
               durationMinutes >
@@ -293,7 +319,7 @@ export class ContractService {
                 code:
                   'DURATION_OUT_OF_RANGE',
                 message:
-                  'Each contract care day can be no longer than 9 hours in MVP1.',
+                  'Each continuous contract shift can be no longer than 9 hours in MVP1.',
               });
             }
 
@@ -492,6 +518,10 @@ export class ContractService {
                 dto.sameCaretakerPreferred !==
                 false,
 
+              preferredCaretakerId:
+                dto.preferredCaretakerId ??
+                null,
+
               specialInstructions:
                 dto.notes?.trim() ||
                 null,
@@ -597,6 +627,21 @@ termsVersion:
 
             include: {
               assignedCaretaker: {
+                select: {
+                  id: true,
+                  publicCode: true,
+
+                  user: {
+                    select: {
+                      firstName: true,
+                      lastName: true,
+                      profilePhoto: true,
+                    },
+                  },
+                },
+              },
+
+              proposedReliefCaretaker: {
                 select: {
                   id: true,
                   publicCode: true,
@@ -2280,16 +2325,12 @@ return {
         dto.scheduleDays.map(
           (day) => {
             const durationMinutes =
-              this.minutes(
-                day.endTime,
-              ) -
-              this.minutes(
+              this.careWindowDurationMinutes(
                 day.startTime,
+                day.endTime,
               );
 
             if (
-              durationMinutes <=
-                0 ||
               durationMinutes >
                 540
             ) {
@@ -2298,7 +2339,7 @@ return {
                   'CONTRACT_DAILY_TIME_INVALID',
 
                 message:
-                  `Choose a valid care period of no more than 9 hours for ${this.friendlyDay(
+                  `Choose a valid continuous care shift of no more than 9 hours for ${this.friendlyDay(
                     day.dayOfWeek,
                   )}.`,
               });
@@ -2513,6 +2554,74 @@ return {
       ),
     );
   }
+
+  /**
+   * Returns the duration of one continuous CareTake contract shift.
+   *
+   * Same-day:
+   *   08:00 -> 12:00 = 240 minutes
+   *
+   * Overnight:
+   *   22:00 -> 03:00 = 300 minutes
+   *
+   * Start and end cannot be identical because MVP1 does not
+   * interpret that as a 24-hour shift.
+   */
+  private careWindowDurationMinutes(
+    startTime: string,
+    endTime: string,
+  ) {
+    const startMinutes =
+      this.minutes(
+        startTime,
+      );
+
+    const endMinutes =
+      this.minutes(
+        endTime,
+      );
+
+    if (
+      startMinutes ===
+      endMinutes
+    ) {
+      throw new BadRequestException({
+        code:
+          'CONTRACT_DAILY_TIME_INVALID',
+
+        message:
+          'Contract care start and end times cannot be the same.',
+      });
+    }
+
+    if (
+      endMinutes >
+      startMinutes
+    ) {
+      return (
+        endMinutes -
+        startMinutes
+      );
+    }
+
+    /*
+     * Overnight continuous shift.
+     *
+     * Example:
+     *
+     * 22:00 -> 03:00
+     *
+     * 120 minutes until midnight
+     * + 180 minutes after midnight
+     * = 300 minutes.
+     */
+    return (
+      24 * 60 -
+      startMinutes +
+      endMinutes
+    );
+  }
+
 
   private minutes(
     value: string,
@@ -2805,9 +2914,23 @@ return {
 
     const rows =
       await this.prisma.contract.findMany({
+        // CONTRACT_RELIEF_PARTICIPANT_LIST_V1
         where: {
-          primaryCaretakerId:
-            caretaker.id,
+          OR: [
+            {
+              primaryCaretakerId:
+                caretaker.id,
+            },
+
+            {
+              sessions: {
+                some: {
+                  assignedCaretakerId:
+                    caretaker.id,
+                },
+              },
+            },
+          ],
         },
 
         include: {
@@ -2838,8 +2961,6 @@ return {
               scheduledStartAt:
                 'asc',
             },
-
-            take: 10,
 
             include: {
               booking: {
@@ -2925,12 +3046,26 @@ return {
 
     const contract =
       await this.prisma.contract.findFirst({
+        // CONTRACT_RELIEF_PARTICIPANT_DETAIL_V1
         where: {
           id:
             cleanContractId,
 
-          primaryCaretakerId:
-            caretaker.id,
+          OR: [
+            {
+              primaryCaretakerId:
+                caretaker.id,
+            },
+
+            {
+              sessions: {
+                some: {
+                  assignedCaretakerId:
+                    caretaker.id,
+                },
+              },
+            },
+          ],
         },
 
         include: {
@@ -3002,12 +3137,27 @@ return {
       });
     }
 
+    const visibleContractForCaretaker =
+      contract.primaryCaretakerId ===
+      caretaker.id
+        ? contract
+        : {
+            ...contract,
+
+            sessions:
+              contract.sessions.filter(
+                session =>
+                  session.assignedCaretakerId ===
+                  caretaker.id,
+              ),
+          };
+
     return {
       success: true,
 
       data:
         this.caretakerContractProjection(
-          contract,
+          visibleContractForCaretaker,
         ),
     };
   }

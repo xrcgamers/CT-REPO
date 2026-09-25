@@ -1,3 +1,4 @@
+import { useCaretakeTheme } from '@/hooks/use-caretake-theme';
 import {
   useState,
 } from 'react';
@@ -18,9 +19,6 @@ import {
   useAuth,
 } from '@/context/auth-context';
 import {
-  mobileTheme as theme,
-} from '@/design';
-import {
   completePhonePasswordChange,
   startPhonePasswordChange,
   verifyPhonePasswordChange,
@@ -34,6 +32,7 @@ type AccountItem = {
   detail: string;
   route:
     | '/(client)/profile'
+    | '/(client)/care-circle'
     | '/(client)/recipients'
     | '/(client)/locations'
     | '/(client)/accessibility'
@@ -43,6 +42,12 @@ type AccountItem = {
 
 const accountItems:
   AccountItem[] = [
+    {
+      title: 'Care Circle',
+      detail:
+        'Invite family to share care for the people you support.',
+      route: '/(client)/care-circle',
+    },
     {
       title: 'Profile',
       detail:
@@ -83,6 +88,8 @@ const accountItems:
   ];
 
 export default function AccountScreen() {
+  const theme = useCaretakeTheme();
+  const styles = createStyles(theme);
   const {
     session,
     signOut,
@@ -568,8 +575,7 @@ export default function AccountScreen() {
   );
 }
 
-const styles =
-  StyleSheet.create({
+function createStyles(theme: ReturnType<typeof useCaretakeTheme>) { return StyleSheet.create({
     screen: {
       flex: 1,
       backgroundColor:
@@ -820,4 +826,4 @@ const styles =
       ...theme.typography.button,
       color: theme.colors.danger,
     },
-  });
+  }); }
