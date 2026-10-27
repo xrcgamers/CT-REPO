@@ -1,3 +1,4 @@
+import { router } from 'expo-router';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 import { ScreenHeader } from '@/features/client/components/ScreenHeader';
 import { useAccessibility } from '@/context/accessibility-context';
@@ -31,7 +32,7 @@ export default function AccessibilityScreen() {
 
   return (
     <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
-      <ScreenHeader title="Accessibility" subtitle="Adjust CareTake to make important care information easier to use." />
+      <ScreenHeader title="Accessibility" subtitle="Adjust CareTake to make important care information easier to use."  backTo="/(client)/account" />
 
       <Text style={styles.section}>Appearance</Text>
       <View style={styles.segmentRow}>

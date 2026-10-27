@@ -1,3 +1,4 @@
+// CARETAKE_CARETAKER_LOCATION_HEARTBEAT_30S_V1
 import {
   createContext,
   type ReactNode,
@@ -22,7 +23,7 @@ import {
 } from '@/lib/caretaker-availability-api';
 import { updateCaretakerLocation } from '@/lib/caretaker-location-api';
 
-const HEARTBEAT_MS = 60_000;
+const HEARTBEAT_MS = 30_000;
 const MOVEMENT_METERS = 100;
 
 type LocationStatus =

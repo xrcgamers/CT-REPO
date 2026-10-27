@@ -1,3 +1,7 @@
+// CARETAKE_WITHDRAW_REMATCH_CLIENT_CANCEL_V1
+// CARETAKE_MATCHING_STATUS_AUTH_NULL_FIX_V1
+// CARETAKE_CANCEL_WHILE_MATCHING_V1
+// CARETAKE_MATCHING_TIMEOUT_STALE_CLEANUP_V1_1
 import { useCaretakeTheme } from '@/hooks/use-caretake-theme';
 import { typography as careTypography } from '@/design/typography';
 import { useCallback, useEffect, useMemo, useState } from 'react';
@@ -38,7 +42,10 @@ const TERMINAL_BOOKING_STATUSES = new Set([
 export default function BookingDetailScreen() {
   const theme = useCaretakeTheme();
   const styles = createStyles(theme);
-  const { bookingId } = useLocalSearchParams<{ bookingId: string }>();
+  const { bookingId } = useLocalSearchParams<{
+ bookingId: string 
+      from?: string | string[];
+    }>();
   const id = Array.isArray(bookingId) ? bookingId[0] : bookingId;
   const { session: authSession } = useAuth();
 
@@ -47,6 +54,7 @@ export default function BookingDetailScreen() {
   const [startPin, setStartPin] = useState<string | null>(null);
   const [confirmingQuote, setConfirmingQuote] = useState(false);
   const [matchingStalled, setMatchingStalled] = useState(false);
+  const [retryingMatching, setRetryingMatching] = useState(false);
   const [cancelOpen, setCancelOpen] = useState(false);
   const [cancelReason, setCancelReason] = useState('');
   const [cancelBusy, setCancelBusy] = useState(false);
@@ -138,15 +146,131 @@ export default function BookingDetailScreen() {
   }, [load]));
 
   useEffect(() => {
-    if (!booking || TERMINAL_BOOKING_STATUSES.has(String(booking.status))) return;
-    const timer = setInterval(() => void load(), 5000);
-  return () => clearInterval(timer);
+    if (
+      !booking ||
+      TERMINAL_BOOKING_STATUSES.has(
+        String(booking.status),
+      )
+    ) {
+      return;
+    }
+
+    const timer =
+      setInterval(
+        () => void load(),
+        5000,
+      );
+
+    return () =>
+      clearInterval(timer);
   }, [booking?.status, load]);
 
+  useEffect(() => {
+    if (
+      !id ||
+      !authSession?.accessToken ||
+      !booking
+    ) {
+      return;
+    }
+
+    const accessToken =
+      authSession.accessToken;
+
+    const status =
+      String(booking.status);
+
+    if (
+      ![
+        'SUBMITTED',
+        'MATCHING',
+        'CT_OFFERED',
+        'EXPIRED',
+      ].includes(status)
+    ) {
+      setMatchingStalled(false);
+      setMatchingRemainingSeconds(
+        null,
+      );
+      return;
+    }
+
+    let cancelled =
+      false;
+
+    async function refreshMatchingStatus() {
+      try {
+        const response =
+          await getMatchingStatus(
+            accessToken,
+            id,
+          );
+
+        if (cancelled) {
+          return;
+        }
+
+        setMatchingStalled(
+          Boolean(
+            response.data.stalled,
+          ),
+        );
+
+        setMatchingRemainingSeconds(
+          Number.isFinite(
+            response.data.remainingSeconds,
+          )
+            ? response.data.remainingSeconds
+            : null,
+        );
+
+        if (
+          response.data.status !==
+          booking.status
+        ) {
+          await load();
+        }
+      } catch {
+        /*
+         * Booking polling remains authoritative.
+         * Matching-status enrichment must not replace
+         * the booking with an error state.
+         */
+      }
+    }
+
+    void refreshMatchingStatus();
+
+    const timer =
+      setInterval(
+        () => {
+          void refreshMatchingStatus();
+        },
+        5000,
+      );
+
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [
+    authSession?.accessToken,
+    booking?.status,
+    id,
+    load,
+  ]);
+
   const assignment =
-    booking?.assignments?.find?.((item: any) =>
-      ['ACCEPTED', 'CONFIRMED', 'ACTIVE'].includes(String(item.status)),
-    ) ?? booking?.assignments?.[0];
+    booking?.assignments?.find?.(
+      (item: any) =>
+        [
+          'ACCEPTED',
+          'CONFIRMED',
+          'ACTIVE',
+        ].includes(
+          String(item.status),
+        ),
+    ) ?? null;
 
   const caretakerName = useMemo(() => {
     const first = assignment?.caretaker?.firstName?.trim();
@@ -156,14 +280,38 @@ export default function BookingDetailScreen() {
   }, [assignment]);
 
   async function retrySearch() {
-    if (!authSession?.accessToken || !id) return;
+    if (
+      !authSession?.accessToken ||
+      !id ||
+      retryingMatching
+    ) {
+      return;
+    }
+
+    setRetryingMatching(true);
     setError('');
+
     try {
-      await retryBookingMatching(authSession.accessToken, id);
+      await retryBookingMatching(
+        authSession.accessToken,
+        id,
+      );
+
       setMatchingStalled(false);
+      setMatchingRemainingSeconds(
+        null,
+      );
+
       await load();
     } catch (e: unknown) {
-      setError(getUserErrorMessage(e, 'We could not restart the search. Please try again.'));
+      setError(
+        getUserErrorMessage(
+          e,
+          'We could not restart the search. Please try again.',
+        ),
+      );
+    } finally {
+      setRetryingMatching(false);
     }
   }
 
@@ -194,7 +342,9 @@ export default function BookingDetailScreen() {
     try {
       await cancelBooking(authSession.accessToken, id, value);
       setCancelOpen(false);
-      router.replace('/(client)/home' as any);
+      router.canGoBack()
+              ? router.replace('/(client)/activity' as any)
+              : router.replace('/(client)/activity' as any);
     } catch (e: unknown) {
       setError(getUserErrorMessage(
         e,
@@ -323,6 +473,7 @@ export default function BookingDetailScreen() {
       <ScreenHeader
         title={booking?.publicCode || 'Booking'}
         subtitle="Your care booking and session details."
+        backTo="/(client)/activity"
       />
 
       {error ? (
@@ -418,19 +569,30 @@ export default function BookingDetailScreen() {
                 )}
               </Pressable>
             </Card>
-          ) : !assignment && ['SUBMITTED', 'MATCHING', 'CT_OFFERED'].includes(String(booking.status)) ? (
+          ) : !assignment && ['SUBMITTED', 'MATCHING', 'CT_OFFERED', 'EXPIRED'].includes(
+              String(booking.status),
+            ) ? (
             <Card>
               <Text style={styles.cardTitle}>
                 {matchingStalled ? 'No caretaker found in this search' : 'Finding your caretaker'}
               </Text>
               <Text style={styles.body}>
                 {matchingStalled
-                  ? 'We could not find an available caretaker in this 5-minute search. Your booking has not been cancelled.'
+                  ? 'We could not find an available caretaker in this 5-minute search. You can retry, schedule another time, or cancel.'
                   : 'We are checking eligible nearby caretakers for this booking.'}
               </Text>
+              {matchingStalled ? (
+                <Text style={styles.small}>
+                  Retrying starts a fresh search cycle. A previously checked caretaker may be considered again if their availability changed, while CareTake also checks other eligible nearby caretakers.
+                </Text>
+              ) : null}
               {!matchingStalled ? (
                 <>
-                  <ActivityIndicator style={styles.inlineLoader} color={theme.colors.primary} />
+                  <ActivityIndicator
+                    style={styles.inlineLoader}
+                    color={theme.colors.primary}
+                  />
+
                   {matchingRemainingSeconds != null ? (
                     <Text style={styles.small}>
                       Search time remaining: {Math.ceil(matchingRemainingSeconds / 60)} min
@@ -439,17 +601,49 @@ export default function BookingDetailScreen() {
                 </>
               ) : (
                 <>
-                  <Pressable accessibilityRole="button" accessibilityLabel="Retry Search" onPress={() => void retrySearch()} style={styles.primaryButton}>
-                    <Text style={styles.primaryButtonText}>Retry Search</Text>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Retry Matching"
+                    disabled={
+                      typeof retryingMatching !== 'undefined'
+                        ? retryingMatching
+                        : false
+                    }
+                    onPress={() => void retrySearch()}
+                    style={styles.primaryButton}
+                  >
+                    <Text style={styles.primaryButtonText}>
+                      Retry Matching
+                    </Text>
                   </Pressable>
-                  <Pressable onPress={scheduleInstead} style={styles.secondaryButton} accessibilityRole="button" accessibilityLabel="Schedule Instead">
-                    <Text style={styles.secondaryButtonText}>Schedule Instead</Text>
-                  </Pressable>
-                  <Pressable onPress={requestCancel} style={styles.secondaryButton} accessibilityRole="button" accessibilityLabel="Cancel Booking">
-                    <Text style={styles.secondaryButtonText}>Cancel Booking</Text>
+
+                  <Pressable
+                    onPress={scheduleInstead}
+                    style={styles.secondaryButton}
+                    accessibilityRole="button"
+                    accessibilityLabel="Schedule Instead"
+                  >
+                    <Text style={styles.secondaryButtonText}>
+                      Schedule Instead
+                    </Text>
                   </Pressable>
                 </>
               )}
+
+              <Text style={styles.small}>
+                You can cancel while CareTake is still finding a caretaker.
+              </Text>
+
+              <Pressable
+                onPress={requestCancel}
+                style={styles.secondaryButton}
+                accessibilityRole="button"
+                accessibilityLabel="Cancel Care"
+              >
+                <Text style={styles.secondaryButtonText}>
+                  Cancel Care
+                </Text>
+              </Pressable>
             </Card>
           ) : null}
 
@@ -470,6 +664,41 @@ export default function BookingDetailScreen() {
                   <Text style={styles.primaryButtonText}>Call Caretaker</Text>
                 </Pressable>
               ) : null}
+            </Card>
+          ) : null}
+
+          {assignment &&
+          ![
+            'IN_PROGRESS',
+            'COMPLETION_REQUESTED',
+            'COMPLETION_CONFIRMED',
+            'COMPLETED',
+            'COMPLETED_AUTO',
+            'CANCELLED',
+          ].includes(
+            String(
+              liveSession?.status ?? '',
+            ),
+          ) ? (
+            <Card>
+              <Text style={styles.cardTitle}>
+                Booking options
+              </Text>
+
+              <Text style={styles.body}>
+                You can cancel this booking until care has started.
+              </Text>
+
+              <Pressable
+                onPress={requestCancel}
+                style={styles.secondaryButton}
+                accessibilityRole="button"
+                accessibilityLabel="Cancel Care"
+              >
+                <Text style={styles.secondaryButtonText}>
+                  Cancel Care
+                </Text>
+              </Pressable>
             </Card>
           ) : null}
 
@@ -570,7 +799,13 @@ export default function BookingDetailScreen() {
             </Card>
           ) : null}
 
-          {['CANCELLED', 'EXPIRED'].includes(String(booking.status)) ? (
+          {(
+            booking.status === 'CANCELLED' ||
+            (
+              booking.status === 'EXPIRED' &&
+              !matchingStalled
+            )
+          ) ? (
             <Card>
               <Text style={styles.cardTitle}>{booking.status === 'CANCELLED' ? 'Booking cancelled' : 'Booking closed'}</Text>
               <Text style={styles.body}>This booking is closed. No care-session actions are available.</Text>
@@ -580,16 +815,13 @@ export default function BookingDetailScreen() {
           <Pressable
             onPress={() =>
               router.replace(
-                liveSession?.status === 'COMPLETED' ||
-                TERMINAL_BOOKING_STATUSES.has(String(booking.status))
-                  ? '/(client)/activity'
-                  : '/(client)/home',
+                '/(client)/activity' as any,
               )
             }
             style={styles.secondaryButton}
           >
             <Text style={styles.secondaryButtonText}>
-              {liveSession?.status === 'COMPLETED' || TERMINAL_BOOKING_STATUSES.has(String(booking.status)) ? 'Back to Activity' : 'Back to Home'}
+              Back to Activity
             </Text>
           </Pressable>
         </>

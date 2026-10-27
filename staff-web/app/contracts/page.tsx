@@ -53,9 +53,15 @@ type ReliefItem = {
 
 type AmendmentItem = {
   id: string;
-  reason: string;
+  type?: string;
+  status?: string;
+  reason?: string | null;
+
+  clientAcknowledgedAt?: string | null;
+  caretakerAcknowledgedAt?: string | null;
 
   contract?: {
+    id?: string;
     recipientName?: string;
     publicCode?: string;
   } | null;
@@ -207,17 +213,19 @@ export default function ContractsPage() {
 
     try {
       await postJson(
-        `/staff/contracts/amendments/${encodeURIComponent(
+        `/staff/contract-amendments/${encodeURIComponent(
           id,
         )}/${
           approve
             ? 'approve'
             : 'reject'
         }`,
-        {
-          notes:
-            notes || undefined,
-        },
+        approve
+          ? {}
+          : {
+              reason:
+                notes || undefined,
+            },
       );
 
       await load();
@@ -299,14 +307,35 @@ export default function ContractsPage() {
                         'Contract'}
                     </strong>
                     {' · '}
-                    {item.reason}
+                    {item.reason ||
+                      'Contract change requested'}
+                  </p>
+
+                  <p className="muted">
+                    Client:{' '}
+                    {item.clientAcknowledgedAt
+                      ? 'Acknowledged'
+                      : 'Waiting'}
+                    {' · '}
+                    Caretaker:{' '}
+                    {item.caretakerAcknowledgedAt
+                      ? 'Acknowledged'
+                      : 'Waiting'}
                   </p>
 
                   <div className="button-row">
                     <button
                       disabled={
                         busy ===
-                        item.id
+                          item.id ||
+                        !item.clientAcknowledgedAt ||
+                        !item.caretakerAcknowledgedAt
+                      }
+                      title={
+                        !item.clientAcknowledgedAt ||
+                        !item.caretakerAcknowledgedAt
+                          ? 'Both client and caretaker must acknowledge this change first.'
+                          : undefined
                       }
                       onClick={() =>
                         void reviewAmendment(
@@ -315,8 +344,7 @@ export default function ContractsPage() {
                         )
                       }
                     >
-                      Approve Future
-                      Changes
+                      Approve & Apply
                     </button>
 
                     <button
@@ -534,8 +562,8 @@ export default function ContractsPage() {
                       )
                     }
                   >
-                    Approve & Generate
-                    Sessions
+                    Approve & Start
+                    Matching
                   </button>
 
                   <button

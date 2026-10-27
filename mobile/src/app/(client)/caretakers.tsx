@@ -1,6 +1,7 @@
 import { useCaretakeTheme } from '@/hooks/use-caretake-theme';
 import * as Location from 'expo-location';
 import { router, useLocalSearchParams } from 'expo-router';
+import { safeBack } from '@/lib/navigation';
 import { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
@@ -133,7 +134,7 @@ export default function NearbyCaretakersScreen() {
           accessibilityRole="button"
           onPress={() =>
             router.canGoBack()
-              ? router.back()
+              ? safeBack('/(client)/care')
               : router.replace('/(client)/home' as any)
           }
           style={styles.back}

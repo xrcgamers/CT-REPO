@@ -20,6 +20,7 @@ import {
   useFocusEffect,
   useLocalSearchParams,
 } from 'expo-router';
+import { safeBack } from '@/lib/navigation';
 
 import {
   useCaretakeTheme,
@@ -590,7 +591,13 @@ export default function ManageContractScheduleScreen() {
         >
           <Pressable
             onPress={() =>
-              router.back()
+              router.replace({
+                pathname:
+                  '/(client)/contracts/[contractId]' as any,
+                params: {
+                  contractId,
+                },
+              } as any)
             }
             style={
               styles.back

@@ -29,7 +29,7 @@ export default function ClientLayout() {
     session.user.role !== 'CLIENT'
   ) {
     return (
-      <Redirect href="/welcome" />
+      <Redirect href="/(caretaker)/caretake" />
     );
   }
 
@@ -176,6 +176,13 @@ export default function ClientLayout() {
           />
 
           <Tabs.Screen
+            name="contracts/workspace"
+            options={{
+              href: null,
+            }}
+          />
+
+          <Tabs.Screen
             name="contracts/new"
             options={{
               href: null,
@@ -184,6 +191,27 @@ export default function ClientLayout() {
 
           <Tabs.Screen
             name="contracts/[contractId]"
+            options={{
+              href: null,
+            }}
+          />
+
+          <Tabs.Screen
+            name="contracts/[contractId]/manage-schedule"
+            options={{
+              href: null,
+            }}
+          />
+
+          <Tabs.Screen
+            name="contracts/[contractId]/payments"
+            options={{
+              href: null,
+            }}
+          />
+
+          <Tabs.Screen
+            name="contracts/[contractId]/sessions/[sessionId]"
             options={{
               href: null,
             }}

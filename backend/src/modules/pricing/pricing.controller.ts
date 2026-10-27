@@ -1,3 +1,5 @@
+// CARETAKE_HOME_CARE_QUANTITY_V1
+// CARETAKE_NAV_PRICING_TEXTNODE_FIX_V1
 import {
   Body,
   Controller,
@@ -154,9 +156,22 @@ export class PricingController {
   ) {
     const quote =
       await this.pricingService
-        .getHourlyBookingQuote(
-          dto.durationMinutes,
-        );
+        .getBookingQuote({
+          serviceType:
+            dto.serviceType,
+          durationMinutes:
+            dto.durationMinutes,
+          activityNames:
+            dto.activityNames,
+          activitySelections:
+            dto.activitySelections,
+          recipientCount:
+            dto.recipientCount,
+          bookingMode:
+            dto.bookingMode,
+          requestedStartAt:
+            dto.requestedStartAt,
+        });
 
     return {
       success: true,

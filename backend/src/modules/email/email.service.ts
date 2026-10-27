@@ -1,4 +1,8 @@
-import { Injectable, Logger } from '@nestjs/common';
+import {
+  Injectable,
+  Logger,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import * as nodemailer from 'nodemailer';
 import { Transporter } from 'nodemailer';
@@ -25,6 +29,12 @@ export class EmailService {
     } else {
       this.logger.warn('SMTP not configured. Email service will be disabled.');
     }
+  }
+
+  isConfigured(): boolean {
+    return Boolean(
+      this.transporter,
+    );
   }
 
   async sendWelcomeEmail(to: string, name: string, tempPassword?: string): Promise<void> {
@@ -61,8 +71,13 @@ export class EmailService {
 
   async sendOTPEmail(to: string, otp: string, type: string): Promise<void> {
     if (!this.transporter) {
-      this.logger.warn('Email service disabled. Skipping OTP email.');
-      return;
+      this.logger.error(
+        'Email OTP requested while SMTP is unavailable.',
+      );
+
+      throw new ServiceUnavailableException(
+        'Email verification is temporarily unavailable. Please try again later.',
+      );
     }
 
     const subject = `Your ${type} Verification Code`;

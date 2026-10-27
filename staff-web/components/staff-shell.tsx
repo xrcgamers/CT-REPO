@@ -5,6 +5,7 @@ import {
   BadgeDollarSign,
   BookOpenCheck,
   BriefcaseBusiness,
+  CalendarDays,
   ClipboardList,
   FileClock,
   HandCoins,
@@ -52,6 +53,11 @@ const items: Item[] = [
     icon: LayoutDashboard,
   },
   {
+    href: '/calendar',
+    label: 'Care Calendar',
+    icon: CalendarDays,
+  },
+  {
     href: '/bookings',
     label: 'Bookings',
     icon: ClipboardList,
@@ -92,9 +98,16 @@ const items: Item[] = [
     adminOnly: true,
   },
   {
-    href: '/pricing',
-    label: 'Pricing & Commission',
+    href: '/pricing/workspace',
+    label: 'Pricing Policy',
     icon: BadgeDollarSign,
+    permission: 'PRICING_MANAGE',
+    adminOnly: true,
+  },
+  {
+    href: '/pricing/services',
+    label: 'Service Definitions',
+    icon: BookOpenCheck,
     permission: 'PRICING_MANAGE',
     adminOnly: true,
   },

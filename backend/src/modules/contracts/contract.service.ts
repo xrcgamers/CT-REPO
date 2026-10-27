@@ -1,4 +1,6 @@
-import {
+// CARETAKE_CONTRACT_UPFRONT_FUNDING_V1_1
+// CARETAKE_CONTRACT_SERVICETYPE_IMPORT_FIX_V1
+﻿import {
   BadRequestException,
   Injectable,
   NotFoundException,
@@ -19,6 +21,7 @@ import {
 
   CaretakerStatus,
   UserStatus,
+  ServiceType,
 } from '@prisma/client';
 import { randomBytes } from 'crypto';
 
@@ -101,6 +104,16 @@ export class ContractService {
     clientId: string,
     dto: CreateContractRequestDto,
   ) {
+    if (
+      dto.serviceType !== ServiceType.HOME_CARE &&
+      !dto.recipientName?.trim()
+    ) {
+      throw new BadRequestException({
+        code: 'CONTRACT_RECIPIENT_REQUIRED',
+        message: 'Choose who will receive care before continuing.',
+      });
+    }
+
     const requiredDays =
       dto.frequency === ContractFrequency.THREE_DAYS_WEEK
         ? 3
@@ -506,13 +519,20 @@ export class ContractService {
                 dto.serviceLocationId,
 
               recipientName:
-                dto.recipientName.trim(),
+                dto.serviceType === ServiceType.HOME_CARE
+                  ? 'Home Care'
+                  : dto.recipientName!.trim(),
 
               activityNames:
                 activities.map(
                   (value) =>
                     value.title,
                 ),
+
+              carePlanSnapshot:
+                dto.carePlanSnapshot
+                  ? (dto.carePlanSnapshot as Prisma.InputJsonValue)
+                  : undefined,
 
               sameCaretakerPreferred:
                 dto.sameCaretakerPreferred !==
@@ -661,6 +681,44 @@ termsVersion:
                   id: true,
                   publicCode: true,
                   status: true,
+
+                  session: {
+                    select: {
+                      id: true,
+                      status: true,
+                      startedAt: true,
+                      finishRequestedAt: true,
+                      completionConfirmedAt: true,
+                      completedAt: true,
+                      actualWorkedSeconds: true,
+                      overtimeStartedAt: true,
+                    },
+                  },
+                },
+              },
+
+              overtimeCharge: {
+                select: {
+                  id: true,
+                  currency: true,
+
+                  requestedMinutes: true,
+                  normalPaidMinutes: true,
+                  freeThresholdMinutes: true,
+                  billableMinutes: true,
+
+                  overtimeHourlyRate: true,
+
+                  amountDue: true,
+                  amountPaid: true,
+
+                  status: true,
+
+                  paymentRequiredAt: true,
+                  paidAt: true,
+
+                  createdAt: true,
+                  updatedAt: true,
                 },
               },
             },
@@ -693,16 +751,89 @@ termsVersion:
       data: {
         ...contract,
 
+        actions: {
+          canCancelContract:
+  !(
+    [
+      ContractStatus.CANCELLED,
+      ContractStatus.TERMINATED,
+      ContractStatus.COMPLETED,
+    ] as ContractStatus[]
+  ).includes(
+    contract.status,
+  ),
+
+          canRequestAmendment:
+            contract.status ===
+              ContractStatus.ACTIVE &&
+            !contract.amendments.some(
+              (amendment) =>
+                amendment.status ===
+                ContractAmendmentStatus.PENDING,
+            ),
+        },
+
         sessions:
           contract.sessions.map(
-            (session) => ({
-              ...session,
+            (session) => {
+              const terminal =
+                session.status ===
+                  ContractSessionStatus.CANCELLED_BY_CLIENT ||
+                session.status ===
+                  ContractSessionStatus.SERVICE_FAILURE ||
+                session.status ===
+                  ContractSessionStatus.COMPLETED;
 
-              ...contractSessionClientControls(
-                session,
-                now,
-              ),
-            }),
+              const reliefPending =
+                session.status ===
+                  ContractSessionStatus.RELIEF_REQUESTED ||
+                session.status ===
+                  ContractSessionStatus.RELIEF_MATCHING;
+
+              const timeChangePending =
+                session.status ===
+                ContractSessionStatus.TIME_CHANGE_REQUESTED;
+
+              return {
+                ...session,
+
+                ...contractSessionClientControls(
+                  session,
+                  now,
+                ),
+
+                actions: {
+                  canRequestTimeChange:
+                    contract.status ===
+                      ContractStatus.ACTIVE &&
+                    !terminal &&
+                    !reliefPending &&
+                    !session.booking,
+
+                  canApproveRelief:
+                    contract.status ===
+                      ContractStatus.ACTIVE &&
+                    session.status ===
+                      ContractSessionStatus.RELIEF_MATCHING &&
+                    Boolean(
+                      session.proposedReliefCaretakerId,
+                    ) &&
+                    !session.booking,
+
+                  canOpenCare:
+                    contract.status ===
+                      ContractStatus.ACTIVE &&
+                    !terminal &&
+                    Boolean(
+                      session.booking?.id,
+                    ),
+
+                  timeChangePending,
+
+                  reliefPending,
+                },
+              };
+            },
           ),
       },
     };
@@ -1726,7 +1857,7 @@ termsVersion:
 
         data: {
           status:
-            ContractStatus.PENDING_CT_CONFIRMATION,
+            ContractStatus.PENDING_CLIENT_PAYMENT,
 
           approvedById:
             staffUserId,
@@ -1810,42 +1941,17 @@ termsVersion:
       });
 
     /*
- * Staff approval has committed successfully.
+ * CARETAKE_CONTRACT_UPFRONT_FUNDING_V1_1
  *
- * The contract is now PENDING_CT_CONFIRMATION and is eligible
- * for automatic primary-caretaker matching.
- *
- * Queue failure must not undo staff approval. The periodic
- * contract-maintenance job remains the recovery mechanism and
- * will pick up any PENDING_CT_CONFIRMATION contract whose
- * primaryCaretakerId is still null.
+ * Staff approval freezes the reviewed contract terms.
+ * Primary caretaker matching is deliberately blocked until CareTake
+ * has independently verified the client's full upfront payment.
  */
-let primaryMatchingQueued =
-  false;
-
-try {
-  await this.contractAutomationQueue.enqueuePrimaryMatch(
-    contract.id,
-  );
-
-  primaryMatchingQueued =
-    true;
-} catch {
-  /*
-   * Do not fail the approval request here.
-   *
-   * Approval is already persisted and the 15-minute contract
-   * maintenance process can recover the matching attempt.
-   */
-}
-
 return {
   success: true,
 
   message:
-    primaryMatchingQueued
-      ? 'Contract approved. Caretake is now selecting a primary caretaker for confirmation.'
-      : 'Contract approved. Caretake will select a primary caretaker shortly.',
+    'Contract approved. Full payment to CareTake is required before caretaker matching begins.',
 
   data:
     result,
@@ -3210,10 +3316,15 @@ return {
          * Once Booking exists, operational reassignment owns
          * caretaker changes instead.
          */
+        const timeChangeInProgress =
+          session.status ===
+            ContractSessionStatus.TIME_CHANGE_REQUESTED;
+
         const canRequestRelief =
           active &&
           !terminal &&
           !reliefInProgress &&
+          !timeChangeInProgress &&
           !session.booking;
 
         /*
@@ -3238,6 +3349,24 @@ return {
             canRequestRelief,
 
             canOpenActiveCare,
+
+            canAcceptTimeChange:
+              active &&
+              session.status ===
+                ContractSessionStatus.TIME_CHANGE_REQUESTED &&
+              Boolean(
+                session.requestedStartAt,
+              ) &&
+              !session.booking,
+
+            canDeclineTimeChange:
+              active &&
+              session.status ===
+                ContractSessionStatus.TIME_CHANGE_REQUESTED &&
+              Boolean(
+                session.requestedStartAt,
+              ) &&
+              !session.booking,
           },
         };
       },
@@ -3301,6 +3430,10 @@ return {
     activityNames:
       contract.activityNames ??
       [],
+
+    carePlanSnapshot:
+      contract.carePlanSnapshot ??
+      null,
 
     clientAcceptedAt:
       contract.clientAcceptedAt ??

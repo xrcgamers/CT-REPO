@@ -1,3 +1,4 @@
+// CARETAKE_FINANCE_MVP1_COMPLETION_V1
 import {
   Processor,
   WorkerHost,
@@ -10,6 +11,9 @@ import {
   FLUTTERWAVE_QUEUE,
   FLUTTERWAVE_VERIFY_JOB,
 } from './flutterwave.constants';
+
+const FLUTTERWAVE_TRANSFER_VERIFY_JOB =
+  'verify-transfer';
 import {
   FlutterwaveService,
 } from './flutterwave.service';
@@ -29,19 +33,32 @@ export class FlutterwaveProcessor extends WorkerHost {
     job: Job,
   ) {
     if (
-      job.name !==
-      FLUTTERWAVE_VERIFY_JOB
+      job.name ===
+      FLUTTERWAVE_TRANSFER_VERIFY_JOB
     ) {
-      return {
-        ignored: true,
-        reason:
-          'UNKNOWN_FLUTTERWAVE_JOB',
-      };
+      return this.service
+        .verifyAndSettleTransfer(
+          job.data.reference,
+          job.data.providerTransferId,
+        );
     }
 
-    return this.service.verifyAndSettle(
-      job.data.txRef,
-      job.data.providerTransactionId,
-    );
+    if (
+      job.name ===
+      FLUTTERWAVE_VERIFY_JOB
+    ) {
+      return this.service.verifyAndSettle(
+        job.data.txRef,
+        job.data.providerTransactionId,
+      );
+    }
+
+    return {
+      ignored:
+        true,
+
+      reason:
+        'UNKNOWN_FLUTTERWAVE_JOB',
+    };
   }
 }

@@ -1,11 +1,14 @@
 'use client';
 
+import Link from 'next/link';
+
 import { useCallback, useEffect, useState } from 'react';
 import { useParams } from 'next/navigation';
 
 import { StaffShell } from '@/components/staff-shell';
 import { CaretakerIntakeNav } from '@/components/caretaker-intake-nav';
 import { CompanyAgreementPanel } from '@/components/company-agreement-panel';
+import { CaretakerProfilePhotoPanel } from '@/components/caretaker-profile-photo-panel';
 import { caretakerIntakeApi } from '@/lib/caretaker-intake-api';
 import { getStaffSession } from '@/lib/auth';
 
@@ -111,10 +114,10 @@ export default function CandidateDetailPage() {
   }
 
   async function registerLegacy() {
-    if (!confirm('Register this candidate as a Caretake caretaker and send activation instructions?')) return;
+    if (!confirm('Register this candidate as a CareTake caretaker? A profile photo must be added before activation instructions are sent.')) return;
     await run(async () => {
       const result = await caretakerIntakeApi.registerCandidate(id);
-      alert(`Registered successfully. Caretaker number: ${result.data.publicCode}`);
+      alert(`Caretaker account created. Add the profile photo before activation. Caretaker number: ${result.data.publicCode}`);
     }, 'Registration failed');
   }
 
@@ -133,7 +136,7 @@ export default function CandidateDetailPage() {
   }
 
   async function acceptCandidate() {
-    if (!confirm('Accept this candidate, create the caretaker account and issue activation instructions?')) return;
+    if (!confirm('Accept this candidate and create the caretaker account? Add the mandatory profile photo before sending activation.')) return;
     await run(async () => {
       const body = Object.fromEntries(
         Object.entries(registration)
@@ -144,7 +147,7 @@ export default function CandidateDetailPage() {
       alert(
         result.data?.activationDelivery === 'FAILED'
           ? `Caretaker ${result.data.publicCode} was registered, but activation email delivery failed. Use Resend Activation.`
-          : `Registered successfully. Caretaker number: ${result.data.publicCode}`,
+          : `Caretaker account created. Add the profile photo before activation. Caretaker number: ${result.data.publicCode}`,
       );
     }, 'Candidate acceptance failed');
   }
@@ -240,6 +243,21 @@ export default function CandidateDetailPage() {
 
           <CompanyAgreementPanel candidateId={id} onChanged={load} />
 
+          {candidate.status === 'REGISTERED' &&
+          candidate.convertedCaretaker?.id && (
+            <CaretakerProfilePhotoPanel
+              caretakerId={
+                candidate.convertedCaretaker.id
+              }
+              operationalStatus={
+                candidate.convertedCaretaker.operationalStatus
+              }
+              onChanged={
+                load
+              }
+            />
+          )}
+
           {isV2 ? (
             <>
               <section style={{ border: '1px solid #e5e7eb', borderRadius: 10, padding: 16 }}>
@@ -295,7 +313,17 @@ export default function CandidateDetailPage() {
                                     Override This Requirement
                                   </button>
                                 ) : null}
-                              </div>
+                              
+                  {candidate.status === 'REGISTERED' &&
+                  candidate.convertedCaretaker?.id ? (
+                    <Link
+                      href={`/caretakers/${candidate.convertedCaretaker.id}`}
+                      className="primary-button"
+                    >
+                      Open Registered Caretaker
+                    </Link>
+                  ) : null}
+</div>
                             );
                           })}
                         </div>

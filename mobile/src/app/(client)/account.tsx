@@ -37,11 +37,17 @@ type AccountItem = {
     | '/(client)/locations'
     | '/(client)/accessibility'
     | '/(client)/safety'
-    | '/(client)/about';
+    | '/(client)/about'
+    | '/(client)/contracts';
 };
 
 const accountItems:
   AccountItem[] = [
+    {
+      title: 'Recurring care',
+      detail: 'Review contract requests, caretaker confirmation, active care and contract history.',
+      route: '/(client)/contracts',
+    },
     {
       title: 'Care Circle',
       detail:

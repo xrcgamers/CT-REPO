@@ -59,12 +59,12 @@ export class RegisterDto {
 
   @ApiProperty({
     description:
-      'Password must contain between 15 and 128 characters.',
-    minLength: 15,
+      'Password must contain between 8 and 128 characters.',
+    minLength: 8,
     maxLength: 128,
   })
   @IsString()
-  @MinLength(15)
+  @MinLength(8)
   @MaxLength(128)
   password: string;
 

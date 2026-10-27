@@ -2,11 +2,13 @@ import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 
 import { RoleRouteGuard } from '@/components/navigation/RoleRouteGuard';
-import { AccessibilityProvider } from '@/context/accessibility-context';
+import {
+  AccessibilityProvider,
+  useAccessibility,
+} from '@/context/accessibility-context';
 import { AuthProvider } from '@/context/auth-context';
-import { useCaretakeTheme } from '@/hooks/use-caretake-theme';
-import { useAccessibility } from '@/context/accessibility-context';
 import { configureGlobalTypography } from '@/design/global-typography';
+import { useCaretakeTheme } from '@/hooks/use-caretake-theme';
 
 configureGlobalTypography();
 
@@ -16,8 +18,23 @@ function AppNavigation() {
 
   return (
     <RoleRouteGuard>
-      <StatusBar style={preferences.appearance === 'DARK' ? 'light' : 'dark'} />
-      <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: theme.colors.background } }}>
+      <StatusBar
+        style={
+          preferences.appearance === 'DARK'
+            ? 'light'
+            : 'dark'
+        }
+      />
+
+      <Stack
+        screenOptions={{
+          headerShown: false,
+          contentStyle: {
+            backgroundColor:
+              theme.colors.background,
+          },
+        }}
+      >
         <Stack.Screen name="index" />
         <Stack.Screen name="(auth)" />
         <Stack.Screen name="(client)" />
@@ -27,7 +44,9 @@ function AppNavigation() {
           options={{
             presentation: 'transparentModal',
             animation: 'fade',
-            contentStyle: { backgroundColor: 'transparent' },
+            contentStyle: {
+              backgroundColor: 'transparent',
+            },
           }}
         />
       </Stack>
@@ -37,10 +56,10 @@ function AppNavigation() {
 
 export default function RootLayout() {
   return (
-    <AuthProvider>
-      <AccessibilityProvider>
+    <AccessibilityProvider>
+      <AuthProvider>
         <AppNavigation />
-      </AccessibilityProvider>
-    </AuthProvider>
+      </AuthProvider>
+    </AccessibilityProvider>
   );
 }

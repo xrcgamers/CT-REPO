@@ -34,6 +34,10 @@ import * as bcrypt from 'bcrypt';
 import {
   PrismaService,
 } from '../../database/prisma.service';
+
+import {
+  ContractSessionPayoutService,
+} from '../finance/contract-session-payout.service';
 import {
   AddSessionActivityDto,
 } from './dto/add-session-activity.dto';
@@ -69,6 +73,7 @@ import { calculateActualBookingCharge } from '../finance/actual-booking-charge';
 export class SessionService {
   private readonly logger = new Logger('SessionService');
   constructor(
+
     private readonly prisma:
       PrismaService,
     private readonly sessionQueue:
@@ -81,6 +86,9 @@ export class SessionService {
       CareCircleAuthorizationService,
     private readonly careCircleNotifications:
       CareCircleNotificationService,
+
+    private readonly contractSessionPayout:
+      ContractSessionPayoutService,
   ) {}
 
   async getSession(
@@ -2356,6 +2364,15 @@ const billing = pricingSnapshot && charge
       },
     );
 
+    // CONTRACT_PAYOUT_MANUAL_COMPLETION_HOOK_V1
+    if (
+      completed?.bookingId
+    ) {
+      await this.reconcileContractPayoutForBooking(
+        completed.bookingId,
+      );
+    }
+
     return {
       success: true,
       message:
@@ -2699,7 +2716,68 @@ const billing = pricingSnapshot && charge
         actionRequired: true,
       });
     }
+    // CONTRACT_PAYOUT_AUTO_COMPLETION_HOOK_V1
+    if (
+      result?.bookingId
+    ) {
+      await this.reconcileContractPayoutForBooking(
+        result.bookingId,
+      );
+    }
+
     return result;
+  }
+
+  private async reconcileContractPayoutForBooking(
+    bookingId: string,
+  ) {
+    try {
+      const contractSession =
+        await this.prisma.contractSession.findFirst({
+          where: {
+            booking: {
+              is: {
+                id:
+                  bookingId,
+              },
+            },
+          },
+
+          select: {
+            id: true,
+          },
+        });
+
+      /*
+       * Ordinary one-off bookings have no ContractSession.
+       * Nothing financial changes for those bookings.
+       */
+      if (!contractSession) {
+        return;
+      }
+
+      await this.contractSessionPayout.reconcile(
+        contractSession.id,
+      );
+    } catch (error) {
+      /*
+       * Operational care completion has already committed.
+       *
+       * A payout-calculation problem must NEVER undo successful
+       * care completion.
+       *
+       * ContractSessionPayoutService is idempotent, therefore this
+       * finance reconciliation can safely be retried.
+       */
+      const message =
+        error instanceof Error
+          ? error.message
+          : String(error);
+
+      this.logger.warn(
+        `Contract payout reconciliation failed for booking ${bookingId}: ${message}`,
+      );
+    }
   }
 
   private async safeNotify(input: Parameters<NotificationService['create']>[0]) {

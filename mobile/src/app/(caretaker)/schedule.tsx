@@ -1,3 +1,4 @@
+// CARETAKE_CANCELLED_CONTRACT_SCHEDULE_GUARD_V1
 import { typography as careTypography } from '@/design/typography';
 import {
   useCallback,
@@ -40,8 +41,13 @@ import type {
 import { mobileTheme as theme } from '@/design';
 import { getUserErrorMessage } from '@/lib/user-error';
 
+import {
+  CareTakeScheduleOverview,
+} from '@/components/date/CareTakeScheduleOverview';
+
 type ScheduleContractSession = {
   contractId: string;
+  contractStatus: string;
   publicCode: string;
   recipientName: string;
   serviceType: string;
@@ -102,6 +108,9 @@ export default function CareTakerScheduleScreen() {
                 contractId:
                   contract.id,
 
+                contractStatus:
+                  contract.status,
+
                 publicCode:
                   contract.publicCode,
 
@@ -143,8 +152,22 @@ export default function CareTakerScheduleScreen() {
 
   useFocusEffect(
     useCallback(() => {
+      let active = true;
+
       setLoading(true);
       void load();
+
+      const timer =
+        setInterval(() => {
+          if (active) {
+            void load();
+          }
+        }, 10000);
+
+      return () => {
+        active = false;
+        clearInterval(timer);
+      };
     }, [load]),
   );
 
@@ -204,6 +227,9 @@ export default function CareTakerScheduleScreen() {
         item =>
           !item.session.booking &&
           !terminalContractStatuses.has(
+            item.contractStatus,
+          ) &&
+          !terminalContractStatuses.has(
             item.session.status,
           ),
       )
@@ -224,6 +250,9 @@ export default function CareTakerScheduleScreen() {
       .filter(
         item =>
           !item.session.booking &&
+          !terminalContractStatuses.has(
+            item.contractStatus,
+          ) &&
           terminalContractStatuses.has(
             item.session.status,
           ),
@@ -503,6 +532,132 @@ export default function CareTakerScheduleScreen() {
                   upcomingContractSessions.length === 1 ? '' : 's'}
               </Text>
             </View>
+
+            <CareTakeScheduleOverview
+              themeOverride={
+                theme
+              }
+              reduceMotionOverride={
+                false
+              }
+              items={[
+                ...upcomingContractSessions.map(
+                  item => ({
+                    id:
+                      'contract:' +
+                      item.session.id,
+
+                    scheduledStartAt:
+                      item.session
+                        .scheduledStartAt,
+
+                    label:
+                      serviceLabel(
+                        item.serviceType,
+                      ),
+
+                    detail:
+                      'Contract ' +
+                      item.publicCode,
+
+                    status:
+                      item.session
+                        .status,
+                  }),
+                ),
+
+                ...upcomingAssignments.map(
+                  assignment => ({
+                    id:
+                      'assignment:' +
+                      assignment.id,
+
+                    scheduledStartAt:
+                      assignment
+                        .scheduledStartAt,
+
+                    label:
+                      serviceLabel(
+                        assignment
+                          .booking
+                          .serviceType,
+                      ),
+
+                    detail:
+                      assignment
+                        .booking
+                        .publicCode,
+
+                    status:
+                      assignment
+                        .booking
+                        .session
+                        ?.status ??
+                      assignment.status,
+                  }),
+                ),
+              ]}
+              onOpenItem={
+                itemId => {
+                  if (
+                    itemId.startsWith(
+                      'contract:',
+                    )
+                  ) {
+                    const sessionId =
+                      itemId.slice(
+                        'contract:'.length,
+                      );
+
+                    const item =
+                      upcomingContractSessions.find(
+                        candidate =>
+                          candidate
+                            .session
+                            .id ===
+                          sessionId,
+                      );
+
+                    if (item) {
+                      router.push({
+                        pathname:
+                          '/(caretaker)/care-contracts/[contractId]/sessions/[sessionId]',
+
+                        params: {
+                          contractId:
+                            item.contractId,
+
+                          sessionId:
+                            item.session.id,
+                        },
+                      } as any);
+                    }
+
+                    return;
+                  }
+
+                  const assignmentId =
+                    itemId.slice(
+                      'assignment:'.length,
+                    );
+
+                  const assignment =
+                    upcomingAssignments.find(
+                      candidate =>
+                        candidate.id ===
+                        assignmentId,
+                    );
+
+                  if (
+                    assignment
+                  ) {
+                    openAssignment(
+                      assignment,
+                    );
+                  }
+                }
+              }
+            />
 
             <Text style={styles.eyebrow}>RECURRING CONTRACT CARE</Text>
             <Text style={styles.title}>Contract schedule</Text>

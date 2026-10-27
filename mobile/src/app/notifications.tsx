@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { router } from 'expo-router';
+import { safeBack } from '@/lib/navigation';
 
 import { useAuth } from '@/context/auth-context';
 import { ApiError } from '@/lib/api';
@@ -297,7 +298,7 @@ export default function NotificationsScreen() {
                 <Text style={styles.title}>Notifications</Text>
                 <Text style={styles.subtitle}>{unread ? `${unread} unread` : 'You are up to date'}</Text>
               </View>
-              <Pressable accessibilityRole="button" onPress={()=>router.back()} style={styles.back}>
+              <Pressable accessibilityRole="button" onPress={()=>safeBack('/welcome')} style={styles.back}>
                 <Text style={styles.backText}>Close</Text>
               </Pressable>
             </View>

@@ -23,6 +23,7 @@ import {
   useFocusEffect,
   useLocalSearchParams,
 } from 'expo-router';
+import { safeBack } from '@/lib/navigation';
 
 import {
   acceptCaretakerContract,
@@ -999,7 +1000,7 @@ export default function CaretakerContractDetailScreen() {
         <Pressable
           accessibilityRole="button"
           onPress={() =>
-            router.back()
+            safeBack('/(caretaker)/caretake')
           }
           style={
             styles.backButton

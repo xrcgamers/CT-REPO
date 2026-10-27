@@ -611,9 +611,16 @@ export default function ActivityScreen() {
             <Pressable
               key={item.id}
               onPress={() =>
-                router.push(
-                  `/(client)/booking/${item.id}` as any,
-                )
+                router.push({
+                  pathname:
+                    '/(client)/booking/[bookingId]' as any,
+                  params: {
+                    bookingId:
+                      item.id,
+                    from:
+                      'activity',
+                  },
+                } as any)
               }
               style={styles.card}
             >
@@ -768,17 +775,19 @@ export default function ActivityScreen() {
                 }
                 onPress={() =>
                   router.push({
-                    pathname:
-                      '/(client)/contracts/[contractId]/sessions/[sessionId]',
+          pathname:
+            '/(client)/contracts/[contractId]/sessions/[sessionId]' as any,
+          params: {
 
-                    params: {
                       contractId:
                         item.contractId,
 
                       sessionId:
                         item.session.id,
-                    },
-                  } as any)
+                                from: 'activity',
+
+          },
+        } as any)
                 }
                 style={
                   styles.card

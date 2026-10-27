@@ -1,9 +1,13 @@
+// CARETAKE_PAYMENT_UX_REDESIGN_V1
+// CARETAKE_CLIENT_CONTRACT_UPFRONT_PAYMENT_UI_V1
+// CARETAKE_CLIENT_CONTRACT_LIVE_STATE_V1
 import { typography as careTypography } from '@/design/typography';
 import {
   router,
   useFocusEffect,
   useLocalSearchParams,
 } from 'expo-router';
+import { safeBack } from '@/lib/navigation';
 
 import {
   useCallback,
@@ -18,6 +22,7 @@ import type {
 import {
   ActivityIndicator,
   Alert,
+  Linking,
   Modal,
   Pressable,
   RefreshControl,
@@ -29,8 +34,16 @@ import {
 } from 'react-native';
 
 import { useCaretakeTheme } from '@/hooks/use-caretake-theme';
+import { InlineFieldError } from '@/components/form/InlineFieldError';
+import {
+  CareTakePaymentSheet,
+} from '@/components/finance/CareTakePaymentSheet';
+import {
+  CareTakeScheduleOverview,
+} from '@/components/date/CareTakeScheduleOverview';
 
 import {
+  acknowledgeContractAmendment,
   cancelClientContract,
   cancelClientContractSession,
   getClientContract,
@@ -45,6 +58,11 @@ import type {
 import {
   getUserErrorMessage,
 } from '@/lib/user-error';
+
+import {
+  initiateContractUpfrontPayment,
+} from '@/lib/finance-api';
+import { contractPresentation, contractSessionPresentation } from '@/lib/contract-status';
 
 const DAY_LABEL: Record<
   string,
@@ -64,59 +82,10 @@ type SessionAction =
   | 'TIME_CHANGE'
   | null;
 
-function statusLabel(
-  status: string,
-) {
-  const labels: Record<
-    string,
-    string
-  > = {
-    PENDING_STAFF_APPROVAL:
-      'Waiting for Caretake review',
-
-    PENDING_CT_CONFIRMATION:
-      'Waiting for caretaker response',
-
-    ACTIVE:
-      'Active',
-
-    PAUSED:
-      'Paused',
-
-    SUSPENDED:
-      'Suspended',
-
-    CANCELLED:
-      'Cancelled',
-
-    TERMINATED:
-      'Closed',
-
-    COMPLETED:
-      'Completed',
-
-    CANCELLED_BY_CLIENT:
-      'Removed by you',
-
-    RELIEF_REQUESTED:
-      'Relief requested',
-
-    RELIEF_MATCHING:
-      'Finding relief caretaker',
-
-    SCHEDULED:
-      'Scheduled',
-
-    SERVICE_FAILURE:
-      'Service issue',
-  };
-
-  return (
-    labels[status] ??
-    status
-      .split('_')
-      .join(' ')
-  );
+function statusLabel(status: string) {
+  const contract = contractPresentation(status);
+  if (contract.title !== 'Contract update') return contract.title;
+  return contractSessionPresentation(status).title;
 }
 
 function money(
@@ -266,6 +235,9 @@ export default function ClientContractDetailScreen() {
       contractId?:
         | string
         | string[];
+      from?: string | string[];
+      sessionId?: string | string[];
+      sessionFrom?: string | string[];
     }>();
 
   const contractId =
@@ -295,6 +267,65 @@ export default function ClientContractDetailScreen() {
     ].includes(
       contractId.toLowerCase(),
     );
+
+
+  const navigationFrom =
+    useMemo(() => {
+      const raw =
+        Array.isArray(params.from)
+          ? params.from[0]
+          : params.from;
+
+      return raw ?? '';
+    }, [params.from]);
+
+  const returnSessionId =
+    useMemo(() => {
+      const raw =
+        Array.isArray(params.sessionId)
+          ? params.sessionId[0]
+          : params.sessionId;
+
+      return raw ?? '';
+    }, [params.sessionId]);
+
+  const returnSessionFrom =
+    useMemo(() => {
+      const raw =
+        Array.isArray(params.sessionFrom)
+          ? params.sessionFrom[0]
+          : params.sessionFrom;
+
+      return raw ?? 'activity';
+    }, [params.sessionFrom]);
+
+  function goBackFromContract() {
+    if (
+      navigationFrom === 'session' &&
+      returnSessionId
+    ) {
+      router.replace({
+        pathname:
+          '/(client)/contracts/[contractId]/sessions/[sessionId]' as any,
+        params: {
+          contractId,
+          sessionId:
+            returnSessionId,
+          from:
+            returnSessionFrom ===
+            'contract'
+              ? 'contract'
+              : 'activity',
+        },
+      } as any);
+
+      return;
+    }
+
+    router.replace(
+      '/(client)/contracts' as any,
+    );
+  }
 
   const [
     contract,
@@ -341,6 +372,20 @@ export default function ClientContractDetailScreen() {
     useState(false);
 
   const [
+    cancelTouched,
+    setCancelTouched,
+  ] =
+    useState(false);
+
+  const cancelReasonError =
+    cancelReason
+      .trim()
+      .length >=
+    3
+      ? ''
+      : 'Enter at least 3 characters explaining why you need to cancel.';
+
+  const [
     sessionAction,
     setSessionAction,
   ] =
@@ -371,6 +416,36 @@ export default function ClientContractDetailScreen() {
   const [
     sessionBusy,
     setSessionBusy,
+  ] =
+    useState(false);
+
+  const [
+    amendmentBusy,
+    setAmendmentBusy,
+  ] =
+    useState('');
+
+  const [
+    paymentBusy,
+    setPaymentBusy,
+  ] =
+    useState(false);
+
+  const [
+    showPaymentSheet,
+    setShowPaymentSheet,
+  ] =
+    useState(false);
+
+  const [
+    showPaymentSuccess,
+    setShowPaymentSuccess,
+  ] =
+    useState(false);
+
+  const [
+    paymentFlowStarted,
+    setPaymentFlowStarted,
   ] =
     useState(false);
 
@@ -439,13 +514,150 @@ export default function ClientContractDetailScreen() {
 
   useFocusEffect(
     useCallback(() => {
+      let active = true;
+
       void load();
 
-      return undefined;
+      /*
+       * CARETAKE_CLIENT_CONTRACT_LIVE_STATE_V1
+       *
+       * Contract lifecycle changes are server-driven:
+       * staff approval -> caretaker matching/confirmation -> active.
+       * While this screen is focused, silently re-read authoritative
+       * state so the Client does not remain stuck on an old phase.
+       */
+      const timer =
+        setInterval(() => {
+          if (!validId) {
+            return;
+          }
+
+          void getClientContract(
+            contractId,
+          )
+            .then(response => {
+              if (!active) {
+                return;
+              }
+
+              setContract(
+                response.data,
+              );
+            })
+            .catch(() => {
+              /*
+               * Silent polling must not replace the last good screen
+               * state with a transient network error. Pull-to-refresh
+               * remains available for explicit retry/error feedback.
+               */
+            });
+        }, 5000);
+
+      return () => {
+        active = false;
+        clearInterval(timer);
+      };
     }, [
+      contractId,
       load,
+      validId,
     ]),
   );
+
+  /*
+   * CARETAKE_CLIENT_CONTRACT_UPFRONT_PAYMENT_UI_V1
+   *
+   * Contract funding happens before primary caretaker matching.
+   * The backend owns the amount and returns a provider-hosted checkout.
+   * The app never marks the contract paid itself; existing focus/poll
+   * refreshes observe the server transition after webhook verification.
+   */
+  async function payContract() {
+    if (
+      !contract ||
+      contract.status !==
+        'PENDING_CLIENT_PAYMENT' ||
+      paymentBusy
+    ) {
+      return;
+    }
+
+    setPaymentBusy(
+      true,
+    );
+
+    setError('');
+
+    try {
+      const response =
+        await initiateContractUpfrontPayment(
+          contract.id,
+        );
+
+      if (
+        response.data.status ===
+          'SUCCESSFUL'
+      ) {
+        setShowPaymentSheet(
+          false,
+        );
+
+        setShowPaymentSuccess(
+          true,
+        );
+
+        await load();
+
+        return;
+      }
+
+      const checkoutUrl =
+        response.data
+          .checkoutUrl;
+
+      if (!checkoutUrl) {
+        throw new Error(
+          'The secure payment checkout is not available yet. Please try again.',
+        );
+      }
+
+      const supported =
+        await Linking.canOpenURL(
+          checkoutUrl,
+        );
+
+      if (!supported) {
+        throw new Error(
+          'This secure payment link cannot be opened on this device.',
+        );
+      }
+
+      setPaymentFlowStarted(
+        true,
+      );
+
+      setShowPaymentSheet(
+        false,
+      );
+
+      await Linking.openURL(
+        checkoutUrl,
+      );
+    } catch (
+      err: unknown
+    ) {
+      setError(
+        getUserErrorMessage(
+          err,
+          'We could not start the contract payment.',
+        ),
+      );
+    } finally {
+      setPaymentBusy(
+        false,
+      );
+    }
+  }
 
   async function cancelContract() {
     if (!contract) {
@@ -455,13 +667,13 @@ export default function ClientContractDetailScreen() {
     const reason =
       cancelReason.trim();
 
-    if (
-      reason.length < 3
-    ) {
-      setError(
-        'Enter a reason for cancelling this contract.',
-      );
+    setCancelTouched(
+      true,
+    );
 
+    if (
+      cancelReasonError
+    ) {
       return;
     }
 
@@ -486,6 +698,10 @@ export default function ClientContractDetailScreen() {
       );
 
       await load();
+
+      router.replace(
+        '/(client)/contracts' as any,
+      );
     } catch (
       err: unknown
     ) {
@@ -498,6 +714,48 @@ export default function ClientContractDetailScreen() {
     } finally {
       setCancelling(
         false,
+      );
+    }
+  }
+
+  async function acknowledgeAmendment(
+    amendmentId: string,
+  ) {
+    if (
+      amendmentBusy
+    ) {
+      return;
+    }
+
+    setAmendmentBusy(
+      amendmentId,
+    );
+
+    setError('');
+
+    try {
+      await acknowledgeContractAmendment(
+        amendmentId,
+      );
+
+      await load();
+
+      Alert.alert(
+        'Contract change acknowledged',
+        'Caretake can continue reviewing this contract change once both parties have acknowledged it.',
+      );
+    } catch (
+      err: unknown
+    ) {
+      setError(
+        getUserErrorMessage(
+          err,
+          'We could not acknowledge this contract change.',
+        ),
+      );
+    } finally {
+      setAmendmentBusy(
+        '',
       );
     }
   }
@@ -750,8 +1008,8 @@ export default function ClientContractDetailScreen() {
           style={
             styles.primary
           }
-          onPress={() =>
-            router.back()
+          onPress={
+            goBackFromContract
           }
         >
           <Text
@@ -833,9 +1091,9 @@ export default function ClientContractDetailScreen() {
             style={
               styles.back
             }
-            onPress={() =>
-              router.back()
-            }
+            onPress={
+            goBackFromContract
+          }
           >
             <Text
               style={
@@ -869,7 +1127,191 @@ export default function ClientContractDetailScreen() {
               {error}
             </Text>
           </View>
-        )}
+        )} 
+
+        {contract.status ===
+        'PENDING_STAFF_APPROVAL' ? (
+          <View
+            style={
+              styles.pendingCard
+            }
+          >
+            <Text
+              style={
+                styles.pendingTitle
+              }
+            >
+              Waiting for CareTake approval
+            </Text>
+
+            <Text
+              style={
+                styles.pendingBody
+              }
+            >
+              Your request is still visible while CareTake reviews it. You can preview the recipient, schedule, activities, location and agreed pricing below.
+            </Text>
+          </View>
+        ) : null}
+
+        
+        {contract.status ===
+        'PENDING_CLIENT_PAYMENT' ? (
+          <View
+            style={
+              styles.paymentCard
+            }
+          >
+            <View
+              style={
+                styles.paymentHeaderRow
+              }
+            >
+              <View
+                style={
+                  styles.paymentHeaderCopy
+                }
+              >
+                <Text
+                  style={
+                    styles.paymentEyebrow
+                  }
+                >
+                  PAYMENT REQUIRED
+                </Text>
+
+                <Text
+                  style={
+                    styles.paymentTitle
+                  }
+                >
+                  Fund your contract
+                </Text>
+              </View>
+
+              <View
+                style={
+                  styles.secureBadge
+                }
+              >
+                <Text
+                  style={
+                    styles.secureBadgeText
+                  }
+                >
+                  SECURE
+                </Text>
+              </View>
+            </View>
+
+            <Text
+              style={
+                styles.paymentAmount
+              }
+            >
+              {money(
+                contract
+                  .pricingSnapshot
+                  ?.finalAmount,
+
+                contract
+                  .pricingSnapshot
+                  ?.currency,
+              )}
+            </Text>
+
+            <Text
+              style={
+                styles.paymentBody
+              }
+            >
+              Pay the approved contract amount to CareTake before caretaker matching begins.
+            </Text>
+
+            <View
+              style={
+                styles.paymentMethodRow
+              }
+            >
+              <View
+                style={
+                  styles.paymentMethodChip
+                }
+              >
+                <Text
+                  style={
+                    styles.paymentMethodText
+                  }
+                >
+                  ▣ Card
+                </Text>
+              </View>
+
+              <View
+                style={
+                  styles.paymentMethodChip
+                }
+              >
+                <Text
+                  style={
+                    styles.paymentMethodText
+                  }
+                >
+                  MTN MoMo
+                </Text>
+              </View>
+
+              <View
+                style={
+                  styles.paymentMethodChip
+                }
+              >
+                <Text
+                  style={
+                    styles.paymentMethodText
+                  }
+                >
+                  Airtel
+                </Text>
+              </View>
+            </View>
+
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Review full contract payment"
+              disabled={
+                paymentBusy
+              }
+              onPress={() =>
+                setShowPaymentSheet(
+                  true,
+                )
+              }
+              style={[
+                styles.paymentButton,
+
+                paymentBusy &&
+                  styles.disabled,
+              ]}
+            >
+              <Text
+                style={
+                  styles.paymentButtonText
+                }
+              >
+                Review & Pay
+              </Text>
+            </Pressable>
+
+            <Text
+              style={
+                styles.paymentHint
+              }
+            >
+              CareTake marks this contract funded only after server-side payment verification.
+            </Text>
+          </View>
+        ) : null}
 
         <View
           style={
@@ -1082,6 +1524,62 @@ export default function ClientContractDetailScreen() {
         <Section
           title="Care dates"
         >
+          {sessions.length > 0 ? (
+            <CareTakeScheduleOverview
+              items={
+                sessions.map(
+                  session => ({
+                    id:
+                      session.id,
+
+                    scheduledStartAt:
+                      session.scheduledStartAt,
+
+                    label:
+                      statusLabel(
+                        session.status,
+                      ),
+
+                    detail:
+                      formatTime(
+                        session.scheduledStartAt,
+                      ) +
+                      ' – ' +
+                      formatTime(
+                        session.scheduledEndAt,
+                      ),
+
+                    status:
+                      session.status,
+                  }),
+                )
+              }
+              onOpenItem={
+                sessionId =>
+                  router.push({
+                    pathname:
+                      '/(client)/contracts/[contractId]/sessions/[sessionId]' as any,
+
+                    params: {
+                      contractId:
+                        contract.id,
+
+                      sessionId,
+
+                      from:
+                        'contract',
+                    },
+                  } as any)
+              }
+            />
+          ) : null}
+          {/*
+           * CARETAKE_CLIENT_CONTRACT_UPFRONT_PAYMENT_UI_V1
+           *
+           * The old weekly client-payment screen is intentionally no longer
+           * linked from an active contract. Base contract funding is upfront;
+           * overtime remains handled separately at session level.
+           */}
           {contract.status ===
           'ACTIVE' ? (
             <Pressable
@@ -1130,6 +1628,20 @@ export default function ClientContractDetailScreen() {
                   session={
                     session
                   }
+                  onOpen={() =>
+                    router.push({
+                      pathname:
+                        '/(client)/contracts/[contractId]/sessions/[sessionId]' as any,
+                      params: {
+                        contractId:
+                          contract.id,
+                        sessionId:
+                          session.id,
+                        from:
+                          'contract',
+                      },
+                    } as any)
+                  }
                   onCancel={() =>
                     openSessionCancellation(
                       session,
@@ -1146,6 +1658,134 @@ export default function ClientContractDetailScreen() {
           )}
         </Section>
 
+        {!!contract.amendments?.length ? (
+          <Section
+            title="Contract changes"
+          >
+            {contract.amendments.map(
+              amendment => {
+                const pending =
+                  amendment.status ===
+                  'PENDING';
+
+                const acknowledged =
+                  Boolean(
+                    amendment.clientAcknowledgedAt,
+                  );
+
+                return (
+                  <View
+                    key={
+                      amendment.id
+                    }
+                    style={
+                      styles.sessionCard
+                    }
+                  >
+                    <Text
+                      style={
+                        styles.sessionDate
+                      }
+                    >
+                      {statusLabel(
+                        amendment.status,
+                      )}
+                    </Text>
+
+                    <Text
+                      style={
+                        styles.sessionMeta
+                      }
+                    >
+                      {amendment.type
+                        .replaceAll(
+                          '_',
+                          ' ',
+                        )}
+                      {' · '}
+                      requested{' '}
+                      {formatDate(
+                        amendment.createdAt,
+                      )}
+                    </Text>
+
+                    {amendment.reason ? (
+                      <Text
+                        style={
+                          styles.body
+                        }
+                      >
+                        {
+                          amendment.reason
+                        }
+                      </Text>
+                    ) : null}
+
+                    {pending &&
+                    !acknowledged ? (
+                      <Pressable
+                        disabled={
+                          amendmentBusy ===
+                          amendment.id
+                        }
+                        onPress={() =>
+                          void acknowledgeAmendment(
+                            amendment.id,
+                          )
+                        }
+                        style={[
+                          styles.sessionSecondary,
+                          amendmentBusy ===
+                            amendment.id &&
+                            styles.disabled,
+                        ]}
+                      >
+                        <Text
+                          style={
+                            styles.sessionSecondaryText
+                          }
+                        >
+                          {amendmentBusy ===
+                          amendment.id
+                            ? 'Acknowledging...'
+                            : 'Acknowledge change'}
+                        </Text>
+                      </Pressable>
+                    ) : null}
+
+                    {pending &&
+                    acknowledged ? (
+                      <Text
+                        style={
+                          styles.lockedText
+                        }
+                      >
+                        You acknowledged this change.
+                        Waiting for the caretaker
+                        and Caretake review.
+                      </Text>
+                    ) : null}
+
+                    {amendment.status ===
+                      'REJECTED' &&
+                    amendment.rejectionReason ? (
+                      <Text
+                        style={
+                          styles.lockedText
+                        }
+                      >
+                        {
+                          amendment.rejectionReason
+                        }
+                      </Text>
+                    ) : null}
+                  </View>
+                );
+              },
+            )}
+          </Section>
+        ) : null}
+
         {!closed && (
           <View
             style={
@@ -1157,31 +1797,17 @@ export default function ClientContractDetailScreen() {
                 style={
                   styles.dangerButton
                 }
-                onPress={() =>
-                  Alert.alert(
-                    'Cancel care contract?',
-                    'This closes the entire recurring contract. To remove only one future care date, use Remove this care date on that occurrence instead.',
-                    [
-                      {
-                        text:
-                          'Keep contract',
-                        style:
-                          'cancel',
-                      },
-                      {
-                        text:
-                          'Continue',
-                        style:
-                          'destructive',
-                        onPress:
-                          () =>
-                            setShowCancel(
-                              true,
-                            ),
-                      },
-                    ],
-                  )
-                }
+                onPress={() => {
+  setShowCancel(
+    true,
+  );
+
+  setCancelTouched(
+    false,
+  );
+
+  setError('');
+}}
               >
                 <Text
                   style={
@@ -1210,7 +1836,15 @@ export default function ClientContractDetailScreen() {
                     cancelReason
                   }
                   onChangeText={
-                    setCancelReason
+                    value => {
+                      setCancelReason(
+                        value,
+                      );
+
+                      setCancelTouched(
+                        true,
+                      );
+                    }
                   }
                   multiline
                   textAlignVertical="top"
@@ -1221,6 +1855,14 @@ export default function ClientContractDetailScreen() {
                   }
                   style={
                     styles.cancelInput
+                  }
+                />
+
+                <InlineFieldError
+                  message={
+                    cancelTouched
+                      ? cancelReasonError
+                      : ''
                   }
                 />
 
@@ -1254,7 +1896,8 @@ export default function ClientContractDetailScreen() {
 
                   <Pressable
                     disabled={
-                      cancelling
+                      cancelling ||
+                      !!cancelReasonError
                     }
                     style={[
                       styles.dangerButton,
@@ -1282,6 +1925,65 @@ export default function ClientContractDetailScreen() {
           </View>
         )}
       </ScrollView>
+
+      <CareTakePaymentSheet
+        visible={
+          showPaymentSheet
+        }
+        title="Contract payment"
+        subtitle={
+          contract
+            ? `Full upfront funding for contract ${contract.publicCode}.`
+            : 'Full upfront contract funding.'
+        }
+        amount={
+          money(
+            contract
+              ?.pricingSnapshot
+              ?.finalAmount,
+
+            contract
+              ?.pricingSnapshot
+              ?.currency,
+          )
+        }
+        busy={
+          paymentBusy
+        }
+        onClose={() =>
+          setShowPaymentSheet(
+            false,
+          )
+        }
+        onContinue={() =>
+          void payContract()
+        }
+      />
+
+      <CareTakePaymentSheet
+        visible={
+          showPaymentSuccess
+        }
+        success
+        title=""
+        subtitle=""
+        amount=""
+        successTitle="Payment verified"
+        successBody="CareTake has verified your contract payment. Caretaker matching can now continue."
+        onClose={() =>
+          setShowPaymentSuccess(
+            false,
+          )
+        }
+        onContinue={() => {}}
+        onSuccessDone={() => {
+          setShowPaymentSuccess(
+            false,
+          );
+
+          void load();
+        }}
+      />
 
       <Modal
         visible={
@@ -1528,11 +2230,15 @@ export default function ClientContractDetailScreen() {
 
 function ContractSessionCard({
   session,
+  onOpen,
   onCancel,
   onTimeChange,
 }: {
   session:
     ClientContractSession;
+
+  onOpen:
+    () => void;
 
   onCancel:
     () => void;
@@ -1553,11 +2259,18 @@ function ContractSessionCard({
     !terminal;
 
   const canRequestTimeChange =
-    !terminal &&
-    session.status !==
-      'RELIEF_REQUESTED' &&
-    session.status !==
-      'RELIEF_MATCHING';
+    session.actions
+      ?.canRequestTimeChange ??
+    (
+      !terminal &&
+      session.status !==
+        'RELIEF_REQUESTED' &&
+      session.status !==
+        'RELIEF_MATCHING' &&
+      session.status !==
+        'TIME_CHANGE_REQUESTED' &&
+      !session.booking
+    );
 
   return (
     <View
@@ -1648,6 +2361,23 @@ function ContractSessionCard({
           }
         </Text>
       )}
+
+      <Pressable
+        onPress={
+          onOpen
+        }
+        style={
+          styles.sessionSecondary
+        }
+      >
+        <Text
+          style={
+            styles.sessionSecondaryText
+          }
+        >
+          View details
+        </Text>
+      </Pressable>
 
       {canCancel ||
       canRequestTimeChange ? (
@@ -1835,6 +2565,157 @@ function createStyles(theme: ReturnType<typeof useCaretakeTheme>) { return Style
     ...careTypography.headline,
       color:
         theme.colors.text,
+    },
+
+    paymentCard: {
+      marginHorizontal: 20,
+      marginTop: 8,
+      padding: 18,
+      borderRadius: 22,
+      borderWidth: 1,
+      borderColor:
+        theme.colors.border,
+      backgroundColor:
+        theme.colors.background,
+    },
+
+    paymentHeaderRow: {
+      flexDirection:
+        'row',
+
+      alignItems:
+        'flex-start',
+
+      justifyContent:
+        'space-between',
+
+      gap:
+        12,
+    },
+
+    paymentHeaderCopy: {
+      flex:
+        1,
+    },
+
+    secureBadge: {
+      paddingHorizontal:
+        9,
+
+      paddingVertical:
+        6,
+
+      borderRadius:
+        999,
+
+      backgroundColor:
+        theme.colors.primarySoft,
+    },
+
+    secureBadgeText: {
+      ...careTypography.label,
+
+      color:
+        theme.colors.primary,
+    },
+
+    paymentEyebrow: {
+      ...careTypography.label,
+      color:
+        theme.colors.primary,
+    },
+
+    paymentTitle: {
+      ...careTypography.headline,
+      marginTop: 5,
+      color:
+        theme.colors.text,
+    },
+
+    paymentAmount: {
+      ...careTypography.titleLarge,
+      marginTop: 8,
+      color:
+        theme.colors.primary,
+    },
+
+    paymentBody: {
+      ...careTypography.body,
+      marginTop: 8,
+      color:
+        theme.colors.textSecondary,
+    },
+
+    paymentMethods: {
+      ...careTypography.caption,
+      marginTop: 8,
+      color:
+        theme.colors.text,
+    },
+
+    paymentMethodRow: {
+      marginTop:
+        14,
+
+      flexDirection:
+        'row',
+
+      flexWrap:
+        'wrap',
+
+      gap:
+        8,
+    },
+
+    paymentMethodChip: {
+      paddingHorizontal:
+        11,
+
+      paddingVertical:
+        8,
+
+      borderRadius:
+        12,
+
+      borderWidth:
+        1,
+
+      borderColor:
+        theme.colors.border,
+
+      backgroundColor:
+        theme.colors.surface,
+    },
+
+    paymentMethodText: {
+      ...careTypography.caption,
+
+      color:
+        theme.colors.text,
+    },
+
+    paymentButton: {
+      minHeight: 52,
+      marginTop: 16,
+      paddingHorizontal: 16,
+      borderRadius: 16,
+      alignItems: 'center',
+      justifyContent: 'center',
+      backgroundColor:
+        theme.colors.primary,
+    },
+
+    paymentButtonText: {
+      ...careTypography.button,
+      color:
+        theme.colors.textInverse,
+    },
+
+    paymentHint: {
+      ...careTypography.caption,
+      marginTop: 10,
+      color:
+        theme.colors.textSecondary,
     },
 
     hero: {
@@ -2126,6 +3007,43 @@ function createStyles(theme: ReturnType<typeof useCaretakeTheme>) { return Style
 
     cancelConfirm: {
       flex: 1,
+    },
+
+    pendingCard: {
+      padding:
+        16,
+
+      borderRadius:
+        16,
+
+      backgroundColor:
+        theme.colors.primarySoft,
+
+      borderWidth:
+        1,
+
+      borderColor:
+        theme.colors.primary,
+    },
+
+    pendingTitle: {
+      ...careTypography.headline,
+
+      color:
+        theme.colors.text,
+    },
+
+    pendingBody: {
+      ...careTypography.body,
+
+      color:
+        theme.colors.textSecondary,
+
+      marginTop:
+        6,
+
+      lineHeight:
+        20,
     },
 
     errorBox: {

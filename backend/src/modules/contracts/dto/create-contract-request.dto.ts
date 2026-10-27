@@ -1,6 +1,18 @@
 import {
-  ArrayMaxSize, ArrayMinSize, ArrayUnique, IsArray, IsBoolean, IsDateString,
-  IsEnum, IsOptional, IsString, Matches, MaxLength, MinLength, ValidateNested,
+  ArrayMaxSize,
+  ArrayMinSize,
+  ArrayUnique,
+  IsArray,
+  IsBoolean,
+  IsDateString,
+  IsEnum,
+  IsObject,
+  IsOptional,
+  IsString,
+  Matches,
+  MaxLength,
+  MinLength,
+  ValidateNested,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import { ContractFrequency, DayOfWeek, ServiceType } from '@prisma/client';
@@ -20,8 +32,11 @@ export class CreateContractRequestDto {
   @IsEnum(ServiceType)
   serviceType!: ServiceType;
 
-  @IsString() @MinLength(2) @MaxLength(120)
-  recipientName!: string;
+  @IsOptional()
+  @IsString()
+  @MinLength(2)
+  @MaxLength(120)
+  recipientName?: string;
 
   @IsString()
   serviceLocationId!: string;
@@ -38,6 +53,10 @@ export class CreateContractRequestDto {
   @IsArray() @ArrayMinSize(1) @ArrayMaxSize(100) @ArrayUnique()
   @IsString({ each: true })
   activityNames!: string[];
+
+  @IsOptional()
+  @IsObject()
+  carePlanSnapshot?: Record<string, unknown>;
 
   @IsArray() @ValidateNested({ each: true }) @Type(() => ContractScheduleDayDto)
   scheduleDays!: ContractScheduleDayDto[];

@@ -1,3 +1,5 @@
+// CARETAKE_HOME_CARE_QUANTITY_V1
+// CARETAKE_MATCHING_TIMEOUT_STALE_CLEANUP_V1_1
 import * as SecureStore from 'expo-secure-store';
 import { Platform } from 'react-native';
 import { create } from 'zustand';
@@ -45,9 +47,8 @@ export interface ClientBookingDraft {
     | 'GOOGLE_PLACE'
     | 'MAP_PIN';
 
-  preferredCaretakerId?: string;
-
-  activities: string[];
+  preferredCaretakerId?: string;  activities: string[];
+  activityQuantities: Record<string, number>;
   notes: string;
 
   quotedBookingId?: string;
@@ -94,7 +95,40 @@ type BookingSessionState = {
 const STORAGE_KEY_PREFIX =
   'caretake.client.booking-session.v3';
 
+const CLIENT_DRAFT_TTL_MS =
+  24 * 60 * 60 * 1000;
+
+function draftIsStale(
+  draft: ClientBookingDraft,
+) {
+  const updatedAt =
+    Date.parse(
+      draft.updatedAt,
+    );
+
+  return (
+    !Number.isFinite(updatedAt) ||
+    Date.now() - updatedAt >
+      CLIENT_DRAFT_TTL_MS
+  );
+}
+
+function safeStorageId(
+  value: string,
+) {
+  return value.replace(
+    /[^A-Za-z0-9._-]/g,
+    '_',
+  );
+}
+
 function storageKey(
+  clientId: string,
+) {
+  return `${STORAGE_KEY_PREFIX}.${safeStorageId(clientId)}`;
+}
+
+function legacyWebStorageKey(
   clientId: string,
 ) {
   return `${STORAGE_KEY_PREFIX}:${clientId}`;
@@ -112,11 +146,40 @@ async function readStorage(
   clientId: string,
 ) {
   if (Platform.OS === 'web') {
-    return webStorageAvailable()
-      ? window.localStorage.getItem(
-          storageKey(clientId),
-        )
-      : null;
+    if (!webStorageAvailable()) {
+      return null;
+    }
+
+    const key =
+      storageKey(clientId);
+
+    const current =
+      window.localStorage.getItem(key);
+
+    if (current != null) {
+      return current;
+    }
+
+    const legacyKey =
+      legacyWebStorageKey(clientId);
+
+    const legacy =
+      window.localStorage.getItem(
+        legacyKey,
+      );
+
+    if (legacy != null) {
+      window.localStorage.setItem(
+        key,
+        legacy,
+      );
+
+      window.localStorage.removeItem(
+        legacyKey,
+      );
+    }
+
+    return legacy;
   }
 
   return SecureStore.getItemAsync(
@@ -158,7 +221,12 @@ async function clearStorage(
       window.localStorage.removeItem(
         storageKey(clientId),
       );
+
+      window.localStorage.removeItem(
+        legacyWebStorageKey(clientId),
+      );
     }
+
     return;
   }
 
@@ -203,6 +271,7 @@ function newDraft(
     longitude: null,
 
     activities: [],
+    activityQuantities: {},
     notes: '',
 
     createdAt: now,
@@ -298,11 +367,33 @@ export const useBookingSessionStore =
                 raw,
               ) as PersistedBookingSession;
 
-            const restoredDraft =
+            const candidateDraft =
               parsed?.draft &&
               meaningful(parsed.draft)
                 ? parsed.draft
                 : null;
+
+            const restoredDraft =
+              candidateDraft &&
+              !draftIsStale(
+                candidateDraft,
+              )
+                ? candidateDraft
+                : null;
+
+            if (
+              candidateDraft &&
+              !restoredDraft
+            ) {
+              /*
+               * The client walked away from an unfinished
+               * booking. Quietly forget the local intent
+               * after 24 hours.
+               */
+              await clearStorage(
+                clientId,
+              );
+            }
 
             set({
               clientId,

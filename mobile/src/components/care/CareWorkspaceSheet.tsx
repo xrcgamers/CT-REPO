@@ -1,11 +1,14 @@
+// CARETAKE_CLIENT_WORKSPACE_REBUILD_V1
 import {
   Animated,
   PanResponder,
   StyleSheet,
   View,
+  useWindowDimensions,
   type ViewStyle,
 } from 'react-native';
 import {
+  useEffect,
   useMemo,
   useRef,
   type ReactNode,
@@ -13,84 +16,175 @@ import {
 
 import { useCaretakeTheme } from '@/hooks/use-caretake-theme';
 
+export type CareWorkspaceSnap =
+  | 'LOW'
+  | 'MID'
+  | 'HIGH';
+
 export function CareWorkspaceSheet({
   children,
   style,
+  snap = 'MID',
 }: {
   children: ReactNode;
   style?: ViewStyle;
+  snap?: CareWorkspaceSnap;
 }) {
-  const theme = useCaretakeTheme();
-  const styles = createStyles(theme);
+  const theme =
+    useCaretakeTheme();
+  const styles =
+    createStyles(theme);
+  const { height: viewportHeight } =
+    useWindowDimensions();
+
+  const sheetHeight =
+    Math.max(
+      440,
+      Math.round(
+        viewportHeight * 0.78,
+      ),
+    );
+
+  const offsets =
+    useMemo(
+      () => ({
+        HIGH: 0,
+        MID: Math.max(
+          120,
+          Math.round(
+            sheetHeight * 0.25,
+          ),
+        ),
+        LOW: Math.max(
+          260,
+          Math.round(
+            sheetHeight * 0.55,
+          ),
+        ),
+      }),
+      [sheetHeight],
+    );
+
+  const targetFor =
+    (value: CareWorkspaceSnap) =>
+      offsets[value];
+
   const translateY =
     useRef(
-      new Animated.Value(0),
+      new Animated.Value(
+        targetFor(snap),
+      ),
     ).current;
 
-  const startOffset =
-    useRef(0);
+  const start =
+    useRef(targetFor(snap));
 
-  const panResponder =
+  useEffect(() => {
+    const target =
+      targetFor(snap);
+
+    start.current = target;
+
+    Animated.spring(
+      translateY,
+      {
+        toValue: target,
+        useNativeDriver: true,
+        damping: 25,
+        stiffness: 220,
+        mass: 0.85,
+      },
+    ).start();
+  }, [
+    offsets,
+    snap,
+    translateY,
+  ]);
+
+  const nearest =
+    (value: number) =>
+      (
+        [
+          offsets.HIGH,
+          offsets.MID,
+          offsets.LOW,
+        ] as number[]
+      ).reduce(
+        (best, next) =>
+          Math.abs(next - value) <
+          Math.abs(best - value)
+            ? next
+            : best,
+        offsets.MID,
+      );
+
+  const responder =
     useMemo(
       () =>
         PanResponder.create({
           onStartShouldSetPanResponder:
-            () => true,
-
+            () => false,
           onMoveShouldSetPanResponder:
             (_, gesture) =>
-              Math.abs(
-                gesture.dy,
-              ) > 5,
-
+              Math.abs(gesture.dy) > 5,
           onPanResponderGrant: () => {
             translateY.stopAnimation(
               value => {
-                startOffset.current =
+                start.current =
                   value;
               },
             );
           },
-
           onPanResponderMove:
             (_, gesture) => {
-              const next = Math.max(
-                0,
-                Math.min(
-                  150,
-                  startOffset.current +
-                    gesture.dy,
+              translateY.setValue(
+                Math.max(
+                  offsets.HIGH,
+                  Math.min(
+                    offsets.LOW,
+                    start.current +
+                      gesture.dy,
+                  ),
                 ),
               );
-
-              translateY.setValue(
-                next,
-              );
             },
-
           onPanResponderRelease:
             (_, gesture) => {
-              const shouldLower =
-                gesture.vy > 0.35 ||
-                gesture.dy > 60;
+              let target =
+                nearest(
+                  start.current +
+                    gesture.dy,
+                );
+
+              if (gesture.vy > 0.8) {
+                target =
+                  offsets.LOW;
+              }
+
+              if (gesture.vy < -0.8) {
+                target =
+                  offsets.HIGH;
+              }
+
+              start.current =
+                target;
 
               Animated.spring(
                 translateY,
                 {
-                  toValue:
-                    shouldLower
-                      ? 120
-                      : 0,
-                  useNativeDriver:
-                    true,
-                  damping: 22,
+                  toValue: target,
+                  useNativeDriver: true,
+                  damping: 25,
                   stiffness: 220,
-                  mass: 0.8,
+                  mass: 0.85,
                 },
               ).start();
             },
         }),
-      [translateY],
+      [
+        offsets,
+        translateY,
+      ],
     );
 
   return (
@@ -99,17 +193,18 @@ export function CareWorkspaceSheet({
         styles.sheet,
         style,
         {
+          height: sheetHeight,
           transform: [
-            {
-              translateY,
-            },
+            { translateY },
           ],
         },
       ]}
     >
       <View
-        style={styles.handleArea}
-        {...panResponder.panHandlers}
+        style={
+          styles.handleArea
+        }
+        {...responder.panHandlers}
       >
         <View
           style={styles.handle}
@@ -121,32 +216,32 @@ export function CareWorkspaceSheet({
   );
 }
 
-function createStyles(theme: ReturnType<typeof useCaretakeTheme>) {
+function createStyles(
+  theme: ReturnType<
+    typeof useCaretakeTheme
+  >,
+) {
   return StyleSheet.create({
     sheet: {
-      flex: 1,
-      marginHorizontal: 6,
-      marginBottom: 6,
+      position: 'absolute',
+      left: 8,
+      right: 8,
+      bottom: 8,
       borderRadius:
         theme.radius.xl,
-      borderWidth: 1,
-      borderColor:
-        theme.colors.border,
       backgroundColor:
         theme.colors.surface,
       overflow: 'hidden',
+      zIndex: 20,
       ...theme.shadow.floating,
     },
-
     handleArea: {
-      minHeight: 28,
+      minHeight: 30,
       alignItems: 'center',
-      justifyContent:
-        'center',
+      justifyContent: 'center',
       backgroundColor:
         theme.colors.surface,
     },
-
     handle: {
       width: 42,
       height: 5,

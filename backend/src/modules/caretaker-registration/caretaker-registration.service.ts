@@ -25,7 +25,12 @@ import * as bcrypt from 'bcrypt';
 import { randomInt } from 'crypto';
 
 import { PrismaService } from '../../database/prisma.service';
+import { PrivateStorageService } from '../private-storage/private-storage.service';
 import { ActivateCaretakerDto } from './dto/activate-caretaker.dto';
+import {
+  CompleteCaretakerProfilePhotoUploadDto,
+  RequestCaretakerProfilePhotoUploadDto,
+} from './dto/caretaker-profile-photo.dto';
 import { CreateCandidateDto } from './dto/create-candidate.dto';
 import { RegisterCandidateDto } from './dto/register-candidate.dto';
 import { UpdateCandidateServicesDto } from './dto/update-candidate-services.dto';
@@ -46,6 +51,7 @@ export class CaretakerRegistrationService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly mailer: CaretakerActivationMailerService,
+    private readonly storage: PrivateStorageService,
   ) {}
 
   async createCandidate(
@@ -1002,44 +1008,428 @@ export class CaretakerRegistrationService {
       };
     });
 
-    try {
-      await this.mailer.sendActivation(email, activationCode, publicCode);
-      return {
-        success: true,
-        message:
-          'Caretaker registered. Activation instructions sent by email.',
-        data: {
-          candidateId: result.candidateId,
-          caretakerId: result.caretaker.id,
-          publicCode: result.caretaker.publicCode,
-          activationId: result.activationId,
-          activationDelivery: 'SENT' as const,
-          operationalStatus: result.caretaker.operationalStatus,
-          services: result.services,
-          languages: result.languages,
+    /*
+     * Staff must add the mandatory caretaker profile photo
+     * before an activation code is delivered.
+     *
+     * The already-created challenge remains internal and will
+     * be invalidated by resendActivation once the photo exists.
+     */
+    return {
+      success: true,
+      message:
+        'Caretaker registered. Add the required profile photo, then send activation instructions.',
+      data: {
+        candidateId: result.candidateId,
+        caretakerId: result.caretaker.id,
+        publicCode: result.caretaker.publicCode,
+        activationId: result.activationId,
+        activationDelivery:
+          'BLOCKED_PHOTO_REQUIRED' as const,
+        operationalStatus:
+          result.caretaker.operationalStatus,
+        profilePhotoRequired:
+          true,
+        services:
+          result.services,
+        languages:
+          result.languages,
+      },
+    };
+  }
+
+  private readonly caretakerProfilePhotoNamespace =
+    'caretaker-profile-photos';
+
+  private readonly caretakerProfilePhotoMimeTypes =
+    new Set([
+      'image/jpeg',
+      'image/png',
+      'image/webp',
+    ]);
+
+  private validateCaretakerProfilePhoto(
+    input: {
+      mimeType: string;
+      fileSize: number;
+    },
+  ) {
+    const mimeType =
+      input.mimeType
+        .trim()
+        .toLowerCase();
+
+    if (
+      !this.caretakerProfilePhotoMimeTypes.has(
+        mimeType,
+      )
+    ) {
+      throw new BadRequestException(
+        'Caretaker profile photo must be JPEG, PNG or WEBP.',
+      );
+    }
+
+    if (
+      input.fileSize <= 0 ||
+      input.fileSize >
+        5 * 1024 * 1024
+    ) {
+      throw new BadRequestException(
+        'Caretaker profile photo must be 5 MB or smaller.',
+      );
+    }
+
+    return mimeType;
+  }
+
+  private async requireCaretakerForPhoto(
+    caretakerId: string,
+  ) {
+    const caretaker =
+      await this.prisma.caretakerProfile.findUnique({
+        where: {
+          id: caretakerId,
         },
-      };
-    } catch {
-      // Registration and activation challenge are already committed. Do not
-      // report the business operation as failed; Staff can use the existing
-      // resendActivation flow to issue and deliver a fresh challenge.
+        include: {
+          user: true,
+        },
+      });
+
+    if (!caretaker) {
+      throw new NotFoundException(
+        'Caretaker not found',
+      );
+    }
+
+    return caretaker;
+  }
+
+  async requestProfilePhotoUpload(
+    staffUserId: string,
+    caretakerId: string,
+    dto: RequestCaretakerProfilePhotoUploadDto,
+    metadata: RequestMetadata,
+  ) {
+    const caretaker =
+      await this.requireCaretakerForPhoto(
+        caretakerId,
+      );
+
+    const mimeType =
+      this.validateCaretakerProfilePhoto(
+        dto,
+      );
+
+    const storageKey =
+      this.storage.createStorageKey(
+        this.caretakerProfilePhotoNamespace,
+        caretaker.userId,
+        mimeType,
+      );
+
+    await this.audit(
+      staffUserId,
+      'CT_PROFILE_PHOTO_UPLOAD_REQUESTED',
+      'CaretakerProfile',
+      caretaker.id,
+      metadata,
+      undefined,
+      {
+        mimeType,
+        fileSize:
+          dto.fileSize,
+      },
+    );
+
+    return {
+      success: true,
+      data:
+        await this.storage.createUploadUrl(
+          storageKey,
+          mimeType,
+        ),
+    };
+  }
+
+  async completeProfilePhotoUpload(
+    staffUserId: string,
+    caretakerId: string,
+    dto: CompleteCaretakerProfilePhotoUploadDto,
+    metadata: RequestMetadata,
+  ) {
+    const caretaker =
+      await this.requireCaretakerForPhoto(
+        caretakerId,
+      );
+
+    const mimeType =
+      this.validateCaretakerProfilePhoto(
+        dto,
+      );
+
+    this.storage.assertNamespace(
+      dto.storageKey,
+      this.caretakerProfilePhotoNamespace,
+      caretaker.userId,
+    );
+
+    await this.storage.verifyUploadedObject(
+      dto.storageKey,
+      mimeType,
+      dto.fileSize,
+    );
+
+    const previous =
+      caretaker.user.profilePhoto;
+
+    await this.prisma.$transaction(
+      async (tx) => {
+        await tx.user.update({
+          where: {
+            id:
+              caretaker.userId,
+          },
+          data: {
+            profilePhoto:
+              dto.storageKey,
+          },
+        });
+
+        const actor =
+          await tx.user.findUnique({
+            where: {
+              id:
+                staffUserId,
+            },
+            select: {
+              role: true,
+            },
+          });
+
+        await tx.auditLog.create({
+          data: {
+            actorId:
+              staffUserId,
+            actorRole:
+              actor?.role,
+            action:
+              previous
+                ? 'CT_PROFILE_PHOTO_CHANGED'
+                : 'CT_PROFILE_PHOTO_ADDED',
+            entityType:
+              'CaretakerProfile',
+            entityId:
+              caretaker.id,
+            ipAddress:
+              metadata.ipAddress,
+            userAgent:
+              metadata.userAgent,
+            beforeValues: {
+              profilePhotoSet:
+                Boolean(
+                  previous,
+                ),
+            } as Prisma.InputJsonValue,
+            afterValues: {
+              profilePhotoSet:
+                true,
+              mimeType,
+              fileSize:
+                dto.fileSize,
+            } as Prisma.InputJsonValue,
+          },
+        });
+      },
+    );
+
+    const signed =
+      await this.storage.createDownloadUrl(
+        dto.storageKey,
+      );
+
+    return {
+      success: true,
+      message:
+        previous
+          ? 'Caretaker profile photo changed.'
+          : 'Caretaker profile photo added.',
+      data: {
+        profilePhoto:
+          dto.storageKey,
+        profilePhotoUrl:
+          signed.downloadUrl,
+        activationReady:
+          caretaker.operationalStatus ===
+          CaretakerStatus.INCOMPLETE_ACTIVATION,
+      },
+    };
+  }
+
+  async getProfilePhoto(
+    caretakerId: string,
+  ) {
+    const caretaker =
+      await this.requireCaretakerForPhoto(
+        caretakerId,
+      );
+
+    const profilePhoto =
+      caretaker.user.profilePhoto;
+
+    if (!profilePhoto) {
       return {
         success: true,
-        message:
-          'Caretaker registered, but the activation email could not be delivered. Resend activation before the caretaker attempts to activate.',
         data: {
-          candidateId: result.candidateId,
-          caretakerId: result.caretaker.id,
-          publicCode: result.caretaker.publicCode,
-          activationId: result.activationId,
-          activationDelivery: 'FAILED' as const,
-          operationalStatus: result.caretaker.operationalStatus,
-          services: result.services,
-          languages: result.languages,
+          profilePhoto:
+            null,
+          profilePhotoUrl:
+            null,
+          requiredBeforeActivation:
+            caretaker.operationalStatus ===
+            CaretakerStatus.INCOMPLETE_ACTIVATION,
         },
       };
     }
+
+    if (
+      /^https?:\/\//i.test(
+        profilePhoto,
+      )
+    ) {
+      return {
+        success: true,
+        data: {
+          profilePhoto,
+          profilePhotoUrl:
+            profilePhoto,
+          requiredBeforeActivation:
+            false,
+        },
+      };
+    }
+
+    this.storage.assertNamespace(
+      profilePhoto,
+      this.caretakerProfilePhotoNamespace,
+      caretaker.userId,
+    );
+
+    const signed =
+      await this.storage.createDownloadUrl(
+        profilePhoto,
+      );
+
+    return {
+      success: true,
+      data: {
+        profilePhoto,
+        profilePhotoUrl:
+          signed.downloadUrl,
+        requiredBeforeActivation:
+          false,
+      },
+    };
   }
+
+  async removeProfilePhoto(
+    staffUserId: string,
+    caretakerId: string,
+    metadata: RequestMetadata,
+  ) {
+    const caretaker =
+      await this.requireCaretakerForPhoto(
+        caretakerId,
+      );
+
+    if (
+      !caretaker.user.profilePhoto
+    ) {
+      return {
+        success: true,
+        message:
+          'Caretaker profile photo is already empty.',
+      };
+    }
+
+    await this.prisma.$transaction(
+      async (tx) => {
+        await tx.user.update({
+          where: {
+            id:
+              caretaker.userId,
+          },
+          data: {
+            profilePhoto:
+              null,
+          },
+        });
+
+        const actor =
+          await tx.user.findUnique({
+            where: {
+              id:
+                staffUserId,
+            },
+            select: {
+              role: true,
+            },
+          });
+
+        await tx.auditLog.create({
+          data: {
+            actorId:
+              staffUserId,
+            actorRole:
+              actor?.role,
+            action:
+              'CT_PROFILE_PHOTO_REMOVED',
+            entityType:
+              'CaretakerProfile',
+            entityId:
+              caretaker.id,
+            ipAddress:
+              metadata.ipAddress,
+            userAgent:
+              metadata.userAgent,
+            beforeValues: {
+              profilePhotoSet:
+                true,
+            } as Prisma.InputJsonValue,
+            afterValues: {
+              profilePhotoSet:
+                false,
+            } as Prisma.InputJsonValue,
+            metadata: {
+              operationalStatus:
+                caretaker.operationalStatus,
+              existingActiveCaretakerNotDeactivated:
+                caretaker.operationalStatus ===
+                CaretakerStatus.ACTIVE,
+            } as Prisma.InputJsonValue,
+          },
+        });
+      },
+    );
+
+    /*
+     * Deliberately do NOT alter operationalStatus here.
+     *
+     * Existing ACTIVE caretakers are not retroactively
+     * deactivated. If an INCOMPLETE_ACTIVATION caretaker
+     * loses the photo, resend/activate guards below block
+     * activation until Staff adds a replacement.
+     */
+
+    return {
+      success: true,
+      message:
+        caretaker.operationalStatus ===
+        CaretakerStatus.ACTIVE
+          ? 'Profile photo removed. The already-active caretaker remains active.'
+          : 'Profile photo removed. A photo is required before activation.',
+    };
+  }
+
 
   async resendActivation(
     staffUserId: string,
@@ -1061,8 +1451,26 @@ export class CaretakerRegistrationService {
       throw new BadRequestException('Caretaker is already activated');
     }
 
+    if (
+      !caretaker.user.profilePhoto
+    ) {
+      throw new BadRequestException({
+        code:
+          'CARETAKER_PROFILE_PHOTO_REQUIRED_FOR_ACTIVATION',
+
+        message:
+          'Add the caretaker profile photo before sending activation instructions.',
+      });
+    }
+
     if (!caretaker.user.email) {
       throw new BadRequestException('Caretaker has no activation email');
+    }
+
+    if (!caretaker.user.profilePhoto) {
+      throw new BadRequestException(
+        'Add the required caretaker profile photo before sending activation instructions.',
+      );
     }
 
     await this.prisma.oTP.updateMany({
@@ -1114,9 +1522,61 @@ export class CaretakerRegistrationService {
   }
 
   async activate(dto: ActivateCaretakerDto, metadata: RequestMetadata) {
-    const otp = await this.prisma.oTP.findUnique({
-      where: { id: dto.activationId },
-    });
+    let otp =
+      dto.activationId
+        ? await this.prisma.oTP.findUnique({
+            where: {
+              id:
+                dto.activationId,
+            },
+          })
+        : null;
+
+    if (
+      !otp &&
+      dto.publicCode
+    ) {
+      const caretaker =
+        await this.prisma.caretakerProfile.findUnique({
+          where: {
+            publicCode:
+              dto.publicCode
+                .trim()
+                .toUpperCase(),
+          },
+          select: {
+            userId:
+              true,
+          },
+        });
+
+      if (caretaker) {
+        otp =
+          await this.prisma.oTP.findFirst({
+            where: {
+              userId:
+                caretaker.userId,
+              type:
+                OTPType.CARETAKER_ACTIVATION,
+              consumedAt:
+                null,
+            },
+            orderBy: {
+              createdAt:
+                'desc',
+            },
+          });
+      }
+    }
+
+    if (
+      !dto.activationId &&
+      !dto.publicCode
+    ) {
+      throw new BadRequestException(
+        'Caretaker code is required.',
+      );
+    }
 
     if (
       !otp ||

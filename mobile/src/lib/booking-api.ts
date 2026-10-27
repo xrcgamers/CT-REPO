@@ -1,3 +1,6 @@
+// CARETAKE_CONFIRM_BOUNDARY_TRACE_V1
+// CARETAKE_HOME_CARE_QUANTITY_V1
+// CARETAKE_PRICING_BACKBONE_V2_1
 export type { ServiceLocation } from '@/types/booking';
 import { authenticatedRequest } from '@/lib/authenticated-request';
 
@@ -141,6 +144,24 @@ export async function updateServiceLocation(
   );
 }
 
+export async function deleteServiceLocation(
+  accessToken: string,
+  locationId: string,
+) {
+  return request<{
+    success: true;
+    message: string;
+  }>(
+    `/mobile/client/service-locations/${encodeURIComponent(
+      locationId,
+    )}`,
+    accessToken,
+    {
+      method: 'DELETE',
+    },
+  );
+}
+
 export type ClientBookingStatus =
   | 'DRAFT' | 'QUOTED' | 'SUBMITTED' | 'CONFIRMED' | 'SCHEDULED' | 'MATCHING'
   | 'CT_OFFERED' | 'CT_MATCHED' | 'AWAITING_CLIENT_CODE' | 'CT_EN_ROUTE' | 'CT_ARRIVED'
@@ -207,6 +228,78 @@ export interface CreateBookingResponse {
   };
 }
 
+export type LiveBookingQuote = {
+  pricingPolicyId: string;
+  policyVersion: number;
+  currency: string;
+  durationMinutes: number;
+  billableMinutes: number;
+  appliedHourlyRate: number | null;
+  baseAmount: number;
+  adjustmentsAmount: number;
+  finalAmount: number;
+  calculationDetails: {
+    model?: string;
+    durationAmount?: number;
+    activities?: {
+      count?: number;
+      subtotal?: number;
+      discountedSubtotal?: number;
+      discount?: {
+        name?: string;
+        amount?: number;
+      } | null;
+      items?: Array<{
+        code?: string;
+        name?: string;
+        charge?: number;
+      }>;
+    };
+    recipients?: {
+      amount?: number;
+    };
+    schedule?: {
+      amount?: number;
+    };
+    generalDiscounts?: {
+      amount?: number;
+    };
+    transportPending?: boolean;
+    clientTransportAmount?: number;
+    careAmount?: number;
+    clientTotal?: number;
+    [key: string]: unknown;
+  };
+};
+
+export async function getLiveBookingQuote(
+  accessToken: string,
+  payload: {
+    serviceType: ServiceType;
+    durationMinutes: number;
+    activityNames: string[];
+    activitySelections?: Array<{
+      code: string;
+      quantity: number;
+    }>;
+    recipientCount: number;
+    bookingMode: 'NOW' | 'SOON' | 'SCHEDULED';
+    requestedStartAt?: string;
+  },
+) {
+  return request<{
+    success: true;
+    data: LiveBookingQuote;
+  }>(
+    '/mobile/pricing/booking-quote',
+    accessToken,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
 export async function createBooking(
   accessToken: string,
   payload: CreateBookingPayload,
@@ -253,7 +346,17 @@ export async function confirmBooking(
   accessToken: string,
   bookingId: string,
 ) {
-  return request<ConfirmBookingResponse>(
+  console.log(
+    '[confirm-trace][mobile] sending confirm',
+    {
+      bookingId,
+      path:
+        `/mobile/bookings/${bookingId}/confirm`,
+    },
+  );
+
+  try {
+return request<ConfirmBookingResponse>(
     `/mobile/bookings/${encodeURIComponent(
       bookingId,
     )}/confirm`,
@@ -262,6 +365,16 @@ export async function confirmBooking(
       method: 'POST',
     },
   );
+  } catch (error) {
+    console.error(
+      '[confirm-trace][mobile] confirm failed',
+      {
+        bookingId,
+        error,
+      },
+    );
+    throw error;
+  }
 }
 
 export async function listNearbyCaretakers(

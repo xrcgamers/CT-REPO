@@ -17,6 +17,10 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { StaffPermissions } from '../staff-auth/decorators/staff-permissions.decorator';
 import { StaffPermissionsGuard } from '../staff-auth/guards/staff-permissions.guard';
 import { ActivateCaretakerDto } from './dto/activate-caretaker.dto';
+import {
+  CompleteCaretakerProfilePhotoUploadDto,
+  RequestCaretakerProfilePhotoUploadDto,
+} from './dto/caretaker-profile-photo.dto';
 import { BulkAcceptCandidatesDto } from './dto/bulk-accept-candidates.dto';
 import { AssessCandidateRequirementDto } from './dto/assess-candidate-requirement.dto';
 import { CandidateDecisionReasonDto } from './dto/candidate-decision-reason.dto';
@@ -221,6 +225,78 @@ export class CaretakerRegistrationController {
     @Headers('user-agent') userAgent?: string,
   ) {
     return this.service.bulkAcceptV2Candidates(req.user.id, dto.candidateIds, { ipAddress, userAgent });
+  }
+
+  @Get('staff/caretakers/:caretakerId/profile-photo')
+  @UseGuards(JwtAuthGuard, StaffPermissionsGuard)
+  @StaffPermissions(StaffPermission.CT_REGISTER)
+  getCaretakerProfilePhoto(
+    @Param('caretakerId') caretakerId: string,
+  ) {
+    return this.service.getProfilePhoto(
+      caretakerId,
+    );
+  }
+
+  @Post('staff/caretakers/:caretakerId/profile-photo/upload-url')
+  @UseGuards(JwtAuthGuard, StaffPermissionsGuard)
+  @StaffPermissions(StaffPermission.CT_REGISTER)
+  requestCaretakerProfilePhotoUpload(
+    @Req() req: StaffRequest,
+    @Param('caretakerId') caretakerId: string,
+    @Body() dto: RequestCaretakerProfilePhotoUploadDto,
+    @Ip() ipAddress: string,
+    @Headers('user-agent') userAgent?: string,
+  ) {
+    return this.service.requestProfilePhotoUpload(
+      req.user.id,
+      caretakerId,
+      dto,
+      {
+        ipAddress,
+        userAgent,
+      },
+    );
+  }
+
+  @Post('staff/caretakers/:caretakerId/profile-photo/complete')
+  @UseGuards(JwtAuthGuard, StaffPermissionsGuard)
+  @StaffPermissions(StaffPermission.CT_REGISTER)
+  completeCaretakerProfilePhotoUpload(
+    @Req() req: StaffRequest,
+    @Param('caretakerId') caretakerId: string,
+    @Body() dto: CompleteCaretakerProfilePhotoUploadDto,
+    @Ip() ipAddress: string,
+    @Headers('user-agent') userAgent?: string,
+  ) {
+    return this.service.completeProfilePhotoUpload(
+      req.user.id,
+      caretakerId,
+      dto,
+      {
+        ipAddress,
+        userAgent,
+      },
+    );
+  }
+
+  @Post('staff/caretakers/:caretakerId/profile-photo/remove')
+  @UseGuards(JwtAuthGuard, StaffPermissionsGuard)
+  @StaffPermissions(StaffPermission.CT_REGISTER)
+  removeCaretakerProfilePhoto(
+    @Req() req: StaffRequest,
+    @Param('caretakerId') caretakerId: string,
+    @Ip() ipAddress: string,
+    @Headers('user-agent') userAgent?: string,
+  ) {
+    return this.service.removeProfilePhoto(
+      req.user.id,
+      caretakerId,
+      {
+        ipAddress,
+        userAgent,
+      },
+    );
   }
 
   @Post('staff/caretakers/:caretakerId/resend-activation')

@@ -1,13 +1,11 @@
+﻿
 import {
   useEffect,
   useMemo,
-  useRef,
   useState,
 } from 'react';
 
 import {
-  Animated,
-  Dimensions,
   Modal,
   Pressable,
   ScrollView,
@@ -16,30 +14,30 @@ import {
   View,
 } from 'react-native';
 
+import Animated, {
+  Easing,
+  ReduceMotion,
+  useAnimatedStyle,
+  useSharedValue,
+  withTiming,
+} from 'react-native-reanimated';
+
+import {
+  AdvancedCareCalendar,
+  type CalendarMarker,
+} from '@/components/date/AdvancedCareCalendar';
+
+import {
+  useAccessibility,
+} from '@/context/accessibility-context';
+
 import {
   useCaretakeTheme,
 } from '@/hooks/use-caretake-theme';
 
 import {
-  addMonths,
-  compareDateKeys,
-  dateKeyFromParts,
-  daysInMonth,
-  formatCalendarMonth,
   formatDateKeyLong,
-  mondayFirstWeekday,
-  parseDateKey,
 } from './calendar-utils';
-
-const WEEKDAYS = [
-  'Mon',
-  'Tue',
-  'Wed',
-  'Thu',
-  'Fri',
-  'Sat',
-  'Sun',
-];
 
 const TIMES =
   Array.from(
@@ -66,17 +64,21 @@ const TIMES =
         total %
         60;
 
-      return `${String(
-        hours,
-      ).padStart(
-        2,
-        '0',
-      )}:${String(
-        minutes,
-      ).padStart(
-        2,
-        '0',
-      )}`;
+      return (
+        String(
+          hours,
+        ).padStart(
+          2,
+          '0',
+        ) +
+        ':' +
+        String(
+          minutes,
+        ).padStart(
+          2,
+          '0',
+        )
+      );
     },
   );
 
@@ -89,17 +91,13 @@ type Props = {
 
   title?: string;
 
-  initialDate:
-    string;
+  initialDate: string;
 
-  initialTime:
-    string;
+  initialTime: string;
 
-  minimumDate:
-    string;
+  minimumDate: string;
 
-  maximumDate:
-    string;
+  maximumDate: string;
 
   occupiedDates?: string[];
 
@@ -142,10 +140,10 @@ export function ContractScheduleSheet({
   const theme =
     useCaretakeTheme();
 
-  const styles =
-    createStyles(
-      theme,
-    );
+  const {
+    preferences,
+  } =
+    useAccessibility();
 
   const [
     selectedDate,
@@ -163,61 +161,20 @@ export function ContractScheduleSheet({
       initialTime,
     );
 
-  const initialParts =
-    parseDateKey(
-      initialDate,
-    );
-
-  const [
-    viewYear,
-    setViewYear,
-  ] =
-    useState(
-      initialParts.year,
-    );
-
-  const [
-    viewMonth,
-    setViewMonth,
-  ] =
-    useState(
-      initialParts.month,
-    );
-
   const backdrop =
-    useRef(
-      new Animated.Value(
-        0,
-      ),
-    ).current;
+    useSharedValue(
+      0,
+    );
 
   const translateY =
-    useRef(
-      new Animated.Value(
-        600,
-      ),
-    ).current;
+    useSharedValue(
+      70,
+    );
 
-  const monthOpacity =
-    useRef(
-      new Animated.Value(
-        1,
-      ),
-    ).current;
-
-  const monthTranslate =
-    useRef(
-      new Animated.Value(
-        0,
-      ),
-    ).current;
-
-  const selectedScale =
-    useRef(
-      new Animated.Value(
-        1,
-      ),
-    ).current;
+  const motion =
+    preferences.reduceMotion
+      ? ReduceMotion.Always
+      : ReduceMotion.Never;
 
   useEffect(
     () => {
@@ -233,280 +190,136 @@ export function ContractScheduleSheet({
         initialTime,
       );
 
-      const parts =
-        parseDateKey(
-          initialDate,
+      backdrop.value =
+        withTiming(
+          1,
+          {
+            duration:
+              180,
+            reduceMotion:
+              motion,
+          },
         );
 
-      setViewYear(
-        parts.year,
-      );
-
-      setViewMonth(
-        parts.month,
-      );
-
-      backdrop.setValue(
-        0,
-      );
-
-      translateY.setValue(
-        600,
-      );
-
-      Animated.parallel([
-        Animated.timing(
-          backdrop,
+      translateY.value =
+        withTiming(
+          0,
           {
-            toValue: 1,
-            duration: 220,
-            useNativeDriver:
-              true,
+            duration:
+              230,
+            easing:
+              Easing.out(
+                Easing.cubic,
+              ),
+            reduceMotion:
+              motion,
           },
-        ),
-
-        Animated.spring(
-          translateY,
-          {
-            toValue: 0,
-            damping: 22,
-            stiffness: 210,
-            mass: 0.85,
-            useNativeDriver:
-              true,
-          },
-        ),
-      ]).start();
+        );
     },
     [
-      visible,
+      backdrop,
       initialDate,
       initialTime,
-      backdrop,
+      motion,
       translateY,
+      visible,
     ],
   );
 
-  const occupied =
+  const blockedDates =
     useMemo(
       () =>
-        new Set(
-          occupiedDates,
+        occupiedDates.filter(
+          date =>
+            date !==
+            originalDate,
         ),
       [
         occupiedDates,
+        originalDate,
       ],
     );
 
-  const cells =
-    useMemo(
-      () => {
-        const firstOffset =
-          mondayFirstWeekday(
-            viewYear,
-            viewMonth,
-          );
-
-        const numberOfDays =
-          daysInMonth(
-            viewYear,
-            viewMonth,
-          );
-
-        const result:
-          Array<
-            string | null
-          > =
-          Array.from(
-            {
-              length:
-                firstOffset,
-            },
-            () => null,
-          );
-
-        for (
-          let day = 1;
-          day <=
-          numberOfDays;
-          day += 1
-        ) {
-          result.push(
-            dateKeyFromParts(
-              viewYear,
-              viewMonth,
-              day,
-            ),
-          );
-        }
-
-        while (
-          result.length %
-            7 !==
-          0
-        ) {
-          result.push(
-            null,
-          );
-        }
-
-        return result;
-      },
+  const markers =
+    useMemo<
+      CalendarMarker[]
+    >(
+      () =>
+        occupiedDates.map(
+          date => ({
+            date,
+            label:
+              date ===
+              originalDate
+                ? 'Current care date'
+                : 'Existing care date',
+            tone:
+              date ===
+              originalDate
+                ? 'PRIMARY'
+                : 'MUTED',
+          }),
+        ),
       [
-        viewYear,
-        viewMonth,
+        occupiedDates,
+        originalDate,
       ],
     );
 
-  function closeAnimated() {
+  const backdropStyle =
+    useAnimatedStyle(
+      () => ({
+        opacity:
+          backdrop.value,
+      }),
+    );
+
+  const sheetStyle =
+    useAnimatedStyle(
+      () => ({
+        transform: [
+          {
+            translateY:
+              translateY.value,
+          },
+        ],
+      }),
+    );
+
+  function close() {
     if (busy) {
       return;
     }
 
-    Animated.parallel([
-      Animated.timing(
-        backdrop,
+    backdrop.value =
+      withTiming(
+        0,
         {
-          toValue: 0,
-          duration: 180,
-          useNativeDriver:
-            true,
+          duration:
+            140,
+          reduceMotion:
+            motion,
         },
-      ),
+      );
 
-      Animated.timing(
-        translateY,
+    translateY.value =
+      withTiming(
+        70,
         {
-          toValue: 600,
-          duration: 220,
-          useNativeDriver:
-            true,
+          duration:
+            170,
+          reduceMotion:
+            motion,
         },
-      ),
-    ]).start(
-      () =>
-        onClose(),
+      );
+
+    setTimeout(
+      onClose,
+      preferences.reduceMotion
+        ? 0
+        : 175,
     );
   }
-
-  function changeMonth(
-    direction:
-      -1 | 1,
-  ) {
-    Animated.parallel([
-      Animated.timing(
-        monthOpacity,
-        {
-          toValue: 0,
-          duration: 110,
-          useNativeDriver:
-            true,
-        },
-      ),
-
-      Animated.timing(
-        monthTranslate,
-        {
-          toValue:
-            direction *
-            -24,
-
-          duration: 110,
-
-          useNativeDriver:
-            true,
-        },
-      ),
-    ]).start(
-      () => {
-        const next =
-          addMonths(
-            viewYear,
-            viewMonth,
-            direction,
-          );
-
-        setViewYear(
-          next.year,
-        );
-
-        setViewMonth(
-          next.month,
-        );
-
-        monthTranslate.setValue(
-          direction *
-            24,
-        );
-
-        Animated.parallel([
-          Animated.timing(
-            monthOpacity,
-            {
-              toValue: 1,
-              duration: 160,
-              useNativeDriver:
-                true,
-            },
-          ),
-
-          Animated.spring(
-            monthTranslate,
-            {
-              toValue: 0,
-              damping: 18,
-              stiffness: 220,
-              useNativeDriver:
-                true,
-            },
-          ),
-        ]).start();
-      },
-    );
-  }
-
-  function selectDate(
-    key: string,
-  ) {
-    setSelectedDate(
-      key,
-    );
-
-    selectedScale.setValue(
-      0.78,
-    );
-
-    Animated.spring(
-      selectedScale,
-      {
-        toValue: 1,
-        damping: 9,
-        stiffness: 320,
-        useNativeDriver:
-          true,
-      },
-    ).start();
-  }
-
-  const today =
-    new Intl.DateTimeFormat(
-      'en-CA',
-      {
-        timeZone:
-          'Africa/Kampala',
-
-        year:
-          'numeric',
-
-        month:
-          '2-digit',
-
-        day:
-          '2-digit',
-      },
-    ).format(
-      new Date(),
-    );
 
   return (
     <Modal
@@ -516,52 +329,58 @@ export function ContractScheduleSheet({
       transparent
       animationType="none"
       onRequestClose={
-        closeAnimated
+        close
       }
     >
       <View
         style={
-          styles.modalRoot
+          styles.root
         }
       >
         <Animated.View
           pointerEvents="none"
           style={[
             styles.backdrop,
-
-            {
-              opacity:
-                backdrop,
-            },
+            backdropStyle,
           ]}
         />
 
         <Pressable
+          disabled={
+            busy
+          }
           style={
             StyleSheet.absoluteFill
           }
           onPress={
-            closeAnimated
+            close
           }
         />
 
         <Animated.View
           style={[
             styles.sheet,
-
             {
-              transform: [
-                {
-                  translateY,
-                },
-              ],
+              backgroundColor:
+                theme.colors
+                  .surface,
+
+              borderColor:
+                theme.colors
+                  .border,
             },
+            sheetStyle,
           ]}
         >
           <View
-            style={
-              styles.handle
-            }
+            style={[
+              styles.handle,
+              {
+                backgroundColor:
+                  theme.colors
+                    .border,
+              },
+            ]}
           />
 
           <View
@@ -575,17 +394,27 @@ export function ContractScheduleSheet({
               }
             >
               <Text
-                style={
-                  styles.eyebrow
-                }
+                style={[
+                  styles.eyebrow,
+                  {
+                    color:
+                      theme.colors
+                        .primary,
+                  },
+                ]}
               >
                 CONTRACT CARE
               </Text>
 
               <Text
-                style={
-                  styles.title
-                }
+                style={[
+                  styles.title,
+                  {
+                    color:
+                      theme.colors
+                        .text,
+                  },
+                ]}
               >
                 {title}
               </Text>
@@ -596,540 +425,368 @@ export function ContractScheduleSheet({
                 busy
               }
               onPress={
-                closeAnimated
+                close
               }
-              style={
-                styles.close
-              }
+              style={[
+                styles.close,
+                {
+                  backgroundColor:
+                    theme.colors
+                      .surfaceMuted,
+                },
+              ]}
             >
               <Text
-                style={
-                  styles.closeText
-                }
+                style={[
+                  styles.closeText,
+                  {
+                    color:
+                      theme.colors
+                        .textSecondary,
+                  },
+                ]}
               >
-                ×
+                Ã—
               </Text>
             </Pressable>
           </View>
 
-          {mode ===
-          'SINGLE' ? (
-            <>
-              <View
-                style={
-                  styles.monthHeader
-                }
-              >
-                <Pressable
-                  disabled={
-                    busy
+          <ScrollView
+            showsVerticalScrollIndicator={
+              false
+            }
+          >
+            {mode ===
+            'SINGLE' ? (
+              <>
+                <AdvancedCareCalendar
+                  value={
+                    selectedDate
                   }
-                  onPress={() =>
-                    changeMonth(
-                      -1,
-                    )
+                  minimumDate={
+                    minimumDate
                   }
-                  style={
-                    styles.monthButton
+                  maximumDate={
+                    maximumDate
                   }
-                >
-                  <Text
-                    style={
-                      styles.monthArrow
-                    }
-                  >
-                    ‹
-                  </Text>
-                </Pressable>
+                  blockedDates={
+                    blockedDates
+                  }
+                  markers={
+                    markers
+                  }
+                  onChange={
+                    setSelectedDate
+                  }
+                />
 
-                <Animated.Text
+                <View
                   style={[
-                    styles.monthTitle,
-
+                    styles.dateSummary,
                     {
-                      opacity:
-                        monthOpacity,
-
-                      transform: [
-                        {
-                          translateX:
-                            monthTranslate,
-                        },
-                      ],
+                      backgroundColor:
+                        theme.colors
+                          .primarySoft,
                     },
                   ]}
                 >
-                  {formatCalendarMonth(
-                    viewYear,
-                    viewMonth,
-                  )}
-                </Animated.Text>
+                  <Text
+                    style={[
+                      styles.summaryLabel,
+                      {
+                        color:
+                          theme.colors
+                            .textSecondary,
+                      },
+                    ]}
+                  >
+                    New care date
+                  </Text>
 
-                <Pressable
-                  disabled={
-                    busy
-                  }
-                  onPress={() =>
-                    changeMonth(
-                      1,
-                    )
-                  }
+                  <Text
+                    style={[
+                      styles.summaryValue,
+                      {
+                        color:
+                          theme.colors
+                            .text,
+                      },
+                    ]}
+                  >
+                    {formatDateKeyLong(
+                      selectedDate,
+                    )}
+                  </Text>
+                </View>
+              </>
+            ) : (
+              <View
+                style={[
+                  styles.batch,
+                  {
+                    backgroundColor:
+                      theme.colors
+                        .primarySoft,
+                  },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.batchCount,
+                    {
+                      color:
+                        theme.colors
+                          .primary,
+                    },
+                  ]}
+                >
+                  {selectedCount}
+                </Text>
+
+                <View
                   style={
-                    styles.monthButton
+                    styles.flex
                   }
                 >
                   <Text
-                    style={
-                      styles.monthArrow
-                    }
+                    style={[
+                      styles.batchTitle,
+                      {
+                        color:
+                          theme.colors
+                            .text,
+                      },
+                    ]}
                   >
-                    ›
+                    care sessions selected
                   </Text>
-                </Pressable>
-              </View>
 
-              <View
-                style={
-                  styles.weekHeader
-                }
-              >
-                {WEEKDAYS.map(
-                  day => (
-                    <Text
-                      key={
-                        day
-                      }
-                      style={
-                        styles.weekText
-                      }
-                    >
-                      {day}
-                    </Text>
-                  ),
-                )}
-              </View>
-
-              <Animated.View
-                style={{
-                  opacity:
-                    monthOpacity,
-
-                  transform: [
-                    {
-                      translateX:
-                        monthTranslate,
-                    },
-                  ],
-                }}
-              >
-                <View
-                  style={
-                    styles.calendarGrid
-                  }
-                >
-                  {cells.map(
-                    (
-                      key,
-                      index,
-                    ) => {
-                      if (!key) {
-                        return (
-                          <View
-                            key={
-                              `empty-${index}`
-                            }
-                            style={
-                              styles.dayCell
-                            }
-                          />
-                        );
-                      }
-
-                      const day =
-                        Number(
-                          key.slice(
-                            -2,
-                          ),
-                        );
-
-                      const outside =
-                        compareDateKeys(
-                          key,
-                          minimumDate,
-                        ) <
-                          0 ||
-                        compareDateKeys(
-                          key,
-                          maximumDate,
-                        ) >
-                          0;
-
-                      const occupiedByOther =
-                        occupied.has(
-                          key,
-                        ) &&
-                        key !==
-                          originalDate;
-
-                      const disabled =
-                        outside ||
-                        occupiedByOther;
-
-                      const selected =
-                        key ===
-                        selectedDate;
-
-                      const isToday =
-                        key ===
-                        today;
-
-                      return (
-                        <Pressable
-                          key={
-                            key
-                          }
-                          disabled={
-                            disabled ||
-                            busy
-                          }
-                          onPress={() =>
-                            selectDate(
-                              key,
-                            )
-                          }
-                          style={
-                            styles.dayCell
-                          }
-                        >
-                          <Animated.View
-                            style={[
-                              styles.dayCircle,
-
-                              isToday &&
-                                styles.todayCircle,
-
-                              selected &&
-                                styles.selectedDay,
-
-                              disabled &&
-                                styles.disabledDay,
-
-                              selected && {
-                                transform: [
-                                  {
-                                    scale:
-                                      selectedScale,
-                                  },
-                                ],
-                              },
-                            ]}
-                          >
-                            <Text
-                              style={[
-                                styles.dayText,
-
-                                selected &&
-                                  styles.selectedDayText,
-
-                                disabled &&
-                                  styles.disabledDayText,
-                              ]}
-                            >
-                              {day}
-                            </Text>
-                          </Animated.View>
-
-                          {occupied.has(
-                            key,
-                          ) ? (
-                            <View
-                              style={[
-                                styles.dot,
-
-                                selected &&
-                                  styles.dotSelected,
-                              ]}
-                            />
-                          ) : null}
-                        </Pressable>
-                      );
-                    },
-                  )}
+                  <Text
+                    style={[
+                      styles.batchBody,
+                      {
+                        color:
+                          theme.colors
+                            .textSecondary,
+                      },
+                    ]}
+                  >
+                    Their dates stay unchanged. The new start time will apply to each selected occurrence.
+                  </Text>
                 </View>
-              </Animated.View>
-
-              <View
-                style={
-                  styles.selectionSummary
-                }
-              >
-                <Text
-                  style={
-                    styles.selectionLabel
-                  }
-                >
-                  Selected date
-                </Text>
-
-                <Text
-                  style={
-                    styles.selectionValue
-                  }
-                >
-                  {formatDateKeyLong(
-                    selectedDate,
-                  )}
-                </Text>
               </View>
-            </>
-          ) : (
+            )}
+
             <View
               style={
-                styles.batchNotice
+                styles.timeSection
               }
             >
               <Text
-                style={
-                  styles.batchCount
-                }
+                style={[
+                  styles.timeTitle,
+                  {
+                    color:
+                      theme.colors
+                        .text,
+                  },
+                ]}
               >
-                {selectedCount}
+                Start time
               </Text>
 
-              <View
-                style={
-                  styles.flex
+              <Text
+                style={[
+                  styles.timeSubtitle,
+                  {
+                    color:
+                      theme.colors
+                        .textSecondary,
+                  },
+                ]}
+              >
+                Uganda time
+              </Text>
+
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={
+                  false
+                }
+                contentContainerStyle={
+                  styles.timeRow
                 }
               >
-                <Text
-                  style={
-                    styles.batchTitle
-                  }
-                >
-                  care sessions selected
-                </Text>
+                {TIMES.map(
+                  time => {
+                    const selected =
+                      time ===
+                      selectedTime;
 
-                <Text
-                  style={
-                    styles.batchBody
-                  }
-                >
-                  Their existing dates will stay unchanged. Choose a new start time for all selected sessions.
-                </Text>
-              </View>
-            </View>
-          )}
+                    return (
+                      <Pressable
+                        key={
+                          time
+                        }
+                        disabled={
+                          busy
+                        }
+                        onPress={() =>
+                          setSelectedTime(
+                            time,
+                          )
+                        }
+                        style={({ pressed }) => [
+                          styles.timeChip,
 
-          <View
-            style={
-              styles.timeSection
-            }
-          >
-            <Text
-              style={
-                styles.timeTitle
-              }
-            >
-              Start time
-            </Text>
+                          {
+                            borderColor:
+                              selected
+                                ? theme
+                                    .colors
+                                    .primary
+                                : theme
+                                    .colors
+                                    .border,
 
-            <Text
-              style={
-                styles.timeSubtitle
-              }
-            >
-              Uganda time
-            </Text>
+                            backgroundColor:
+                              selected
+                                ? theme
+                                    .colors
+                                    .primary
+                                : theme
+                                    .colors
+                                    .surfaceMuted,
+                          },
 
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={
-                false
-              }
-              contentContainerStyle={
-                styles.timeRow
-              }
-            >
-              {TIMES.map(
-                time => {
-                  const selected =
-                    time ===
-                    selectedTime;
-
-                  return (
-                    <Pressable
-                      key={
-                        time
-                      }
-                      disabled={
-                        busy
-                      }
-                      onPress={() =>
-                        setSelectedTime(
-                          time,
-                        )
-                      }
-                      style={({
-                        pressed,
-                      }) => [
-                        styles.timeChip,
-
-                        selected &&
-                          styles.timeChipSelected,
-
-                        pressed &&
-                          styles.timeChipPressed,
-                      ]}
-                    >
-                      <Text
-                        style={[
-                          styles.timeChipText,
-
-                          selected &&
-                            styles.timeChipTextSelected,
+                          pressed &&
+                            styles.pressed,
                         ]}
                       >
-                        {time}
-                      </Text>
-                    </Pressable>
-                  );
-                },
-              )}
-            </ScrollView>
-          </View>
+                        <Text
+                          style={[
+                            styles.timeText,
+                            {
+                              color:
+                                selected
+                                  ? theme
+                                      .colors
+                                      .textInverse
+                                  : theme
+                                      .colors
+                                      .text,
+                            },
+                          ]}
+                        >
+                          {time}
+                        </Text>
+                      </Pressable>
+                    );
+                  },
+                )}
+              </ScrollView>
+            </View>
 
-          <Pressable
-            disabled={
-              busy
-            }
-            onPress={() =>
-              onApply({
-                date:
-                  selectedDate,
-
-                time:
-                  selectedTime,
-              })
-            }
-            style={[
-              styles.applyButton,
-
-              busy &&
-                styles.disabled,
-            ]}
-          >
-            <Text
-              style={
-                styles.applyText
+            <Pressable
+              disabled={
+                busy
               }
+              onPress={() =>
+                onApply({
+                  date:
+                    selectedDate,
+
+                  time:
+                    selectedTime,
+                })
+              }
+              style={[
+                styles.apply,
+                {
+                  backgroundColor:
+                    theme.colors
+                      .primary,
+                },
+
+                busy &&
+                  styles.disabled,
+              ]}
             >
-              {busy
-                ? 'Applying…'
-                : mode ===
-                    'SINGLE'
-                  ? 'Apply schedule change'
-                  : `Change ${selectedCount} sessions`}
-            </Text>
-          </Pressable>
+              <Text
+                style={[
+                  styles.applyText,
+                  {
+                    color:
+                      theme.colors
+                        .textInverse,
+                  },
+                ]}
+              >
+                {busy
+                  ? 'Applyingâ€¦'
+                  : mode ===
+                      'SINGLE'
+                    ? 'Request schedule change'
+                    : 'Change ' +
+                      selectedCount +
+                      ' sessions'}
+              </Text>
+            </Pressable>
+          </ScrollView>
         </Animated.View>
       </View>
     </Modal>
   );
 }
 
-function createStyles(
-  theme:
-    ReturnType<
-      typeof useCaretakeTheme
-    >,
-) {
-  const width =
-    Dimensions.get(
-      'window',
-    ).width;
-
-  const dayWidth =
-    Math.floor(
-      (
-        Math.min(
-          width,
-          520,
-        ) -
-        40
-      ) /
-        7,
-    );
-
-  return StyleSheet.create({
-    modalRoot: {
+const styles =
+  StyleSheet.create({
+    root: {
       flex: 1,
       justifyContent:
         'flex-end',
     },
 
     backdrop: {
-  ...StyleSheet.absoluteFill,
-
-  backgroundColor:
-    '#000',
-},
+      ...StyleSheet.absoluteFill,
+      backgroundColor:
+        '#000000',
+    },
 
     sheet: {
       maxHeight:
-        '94%',
-
-      paddingHorizontal:
-        20,
-
-      paddingTop:
-        10,
-
-      paddingBottom:
-        28,
-
+        '95%',
       borderTopLeftRadius:
-        28,
-
+        30,
       borderTopRightRadius:
-        28,
-
-      backgroundColor:
-        theme.colors.surface,
-
+        30,
       borderWidth: 1,
-
-      borderColor:
-        theme.colors.border,
+      paddingHorizontal:
+        18,
+      paddingTop: 10,
+      paddingBottom:
+        26,
     },
 
     handle: {
-      alignSelf:
-        'center',
-
-      width: 42,
+      width: 44,
       height: 5,
-
       borderRadius:
         999,
-
+      alignSelf:
+        'center',
       marginBottom:
-        16,
-
-      backgroundColor:
-        theme.colors.border,
+        17,
     },
 
     header: {
       flexDirection:
         'row',
-
       alignItems:
         'center',
-
       gap: 12,
-
       marginBottom:
-        18,
+        16,
     },
 
     flex: {
@@ -1137,413 +794,152 @@ function createStyles(
     },
 
     eyebrow: {
-      ...theme.typography.label,
-
-      color:
-        theme.colors.primary,
+      fontSize: 11,
+      fontWeight:
+        '800',
+      letterSpacing:
+        1,
     },
 
     title: {
-      ...theme.typography.pageTitle,
-
-      marginTop: 2,
-
-      color:
-        theme.colors.text,
+      marginTop: 3,
+      fontSize: 23,
+      fontWeight:
+        '800',
     },
 
     close: {
       width: 42,
       height: 42,
-
       borderRadius:
         21,
-
       alignItems:
         'center',
-
       justifyContent:
         'center',
-
-      backgroundColor:
-        theme.colors.surfaceMuted,
     },
 
     closeText: {
-      fontSize: 27,
-
-      lineHeight: 30,
-
-      color:
-        theme.colors.textSecondary,
+      fontSize: 26,
+      lineHeight: 29,
     },
 
-    monthHeader: {
-      flexDirection:
-        'row',
-
-      alignItems:
-        'center',
-
-      justifyContent:
-        'space-between',
-
-      marginBottom:
-        10,
-    },
-
-    monthButton: {
-      width: 42,
-      height: 42,
-
-      borderRadius:
-        14,
-
-      alignItems:
-        'center',
-
-      justifyContent:
-        'center',
-
-      backgroundColor:
-        theme.colors.surfaceMuted,
-    },
-
-    monthArrow: {
-      fontSize: 28,
-
-      color:
-        theme.colors.primary,
-    },
-
-    monthTitle: {
-      ...theme.typography.sectionTitle,
-
-      color:
-        theme.colors.text,
-    },
-
-    weekHeader: {
-      flexDirection:
-        'row',
-
-      alignSelf:
-        'center',
-    },
-
-    weekText: {
-      width:
-        dayWidth,
-
-      textAlign:
-        'center',
-
-      paddingVertical:
-        7,
-
-      ...theme.typography.caption,
-
-      color:
-        theme.colors.textSecondary,
-    },
-
-    calendarGrid: {
-      alignSelf:
-        'center',
-
-      flexDirection:
-        'row',
-
-      flexWrap:
-        'wrap',
-
-      width:
-        dayWidth *
-        7,
-    },
-
-    dayCell: {
-      width:
-        dayWidth,
-
-      height: 52,
-
-      alignItems:
-        'center',
-
-      justifyContent:
-        'center',
-    },
-
-    dayCircle: {
-      width: 38,
-      height: 38,
-
-      borderRadius:
-        19,
-
-      alignItems:
-        'center',
-
-      justifyContent:
-        'center',
-    },
-
-    todayCircle: {
-      borderWidth: 1,
-
-      borderColor:
-        theme.colors.primary,
-    },
-
-    selectedDay: {
-      backgroundColor:
-        theme.colors.primary,
-
-      borderColor:
-        theme.colors.primary,
-    },
-
-    disabledDay: {
-      opacity:
-        0.26,
-    },
-
-    dayText: {
-      ...theme.typography.body,
-
-      color:
-        theme.colors.text,
-    },
-
-    selectedDayText: {
-      color:
-        theme.colors.textInverse,
-    },
-
-    disabledDayText: {
-      color:
-        theme.colors.textSecondary,
-    },
-
-    dot: {
-      position:
-        'absolute',
-
-      bottom: 3,
-
-      width: 4,
-      height: 4,
-
-      borderRadius:
-        2,
-
-      backgroundColor:
-        theme.colors.primary,
-    },
-
-    dotSelected: {
-      backgroundColor:
-        theme.colors.textInverse,
-    },
-
-    selectionSummary: {
+    dateSummary: {
       marginTop: 12,
-
-      padding:
-        14,
-
-      borderRadius:
-        16,
-
-      backgroundColor:
-        theme.colors.primarySoft,
+      borderRadius: 16,
+      padding: 14,
     },
 
-    selectionLabel: {
-      ...theme.typography.caption,
-
-      color:
-        theme.colors.textSecondary,
+    summaryLabel: {
+      fontSize: 11,
+      fontWeight:
+        '700',
     },
 
-    selectionValue: {
-      ...theme.typography.headline,
-
+    summaryValue: {
       marginTop: 3,
-
-      color:
-        theme.colors.text,
+      fontSize: 15,
+      fontWeight:
+        '800',
     },
 
-    batchNotice: {
+    batch: {
+      borderRadius: 18,
+      padding: 16,
       flexDirection:
         'row',
-
       alignItems:
         'center',
-
       gap: 14,
-
-      padding:
-        16,
-
-      borderRadius:
-        18,
-
-      backgroundColor:
-        theme.colors.primarySoft,
     },
 
     batchCount: {
       fontSize: 34,
-
       fontWeight:
-        '700',
-
-      color:
-        theme.colors.primary,
+        '800',
     },
 
     batchTitle: {
-      ...theme.typography.headline,
-
-      color:
-        theme.colors.text,
+      fontSize: 16,
+      fontWeight:
+        '800',
     },
 
     batchBody: {
-      ...theme.typography.caption,
-
-      marginTop: 3,
-
-      color:
-        theme.colors.textSecondary,
+      marginTop: 4,
+      fontSize: 12,
+      lineHeight: 18,
     },
 
     timeSection: {
-      marginTop:
-        18,
+      marginTop: 18,
     },
 
     timeTitle: {
-      ...theme.typography.sectionTitle,
-
-      color:
-        theme.colors.text,
+      fontSize: 17,
+      fontWeight:
+        '800',
     },
 
     timeSubtitle: {
-      ...theme.typography.caption,
-
       marginTop: 2,
-
-      color:
-        theme.colors.textSecondary,
+      fontSize: 12,
     },
 
     timeRow: {
       gap: 8,
-
       paddingVertical:
         12,
-
       paddingRight:
         20,
     },
 
     timeChip: {
       minWidth: 72,
-
-      minHeight:
-        44,
-
-      paddingHorizontal:
-        14,
-
-      borderRadius:
-        14,
-
-      alignItems:
-        'center',
-
-      justifyContent:
-        'center',
-
-      backgroundColor:
-        theme.colors.surfaceMuted,
-
+      minHeight: 44,
+      borderRadius: 14,
       borderWidth: 1,
-
-      borderColor:
-        theme.colors.border,
-
-      transform: [
-        {
-          scale: 1,
-        },
-      ],
-    },
-
-    timeChipSelected: {
-      backgroundColor:
-        theme.colors.primary,
-
-      borderColor:
-        theme.colors.primary,
-    },
-
-    timeChipPressed: {
-      transform: [
-        {
-          scale:
-            0.94,
-        },
-      ],
-    },
-
-    timeChipText: {
-      ...theme.typography.button,
-
-      color:
-        theme.colors.text,
-    },
-
-    timeChipTextSelected: {
-      color:
-        theme.colors.textInverse,
-    },
-
-    applyButton: {
-      marginTop:
-        8,
-
-      minHeight:
-        54,
-
-      borderRadius:
-        17,
-
       alignItems:
         'center',
-
       justifyContent:
         'center',
+      paddingHorizontal:
+        13,
+    },
 
-      backgroundColor:
-        theme.colors.primary,
+    timeText: {
+      fontSize: 14,
+      fontWeight:
+        '700',
+    },
+
+    apply: {
+      minHeight: 54,
+      marginTop: 8,
+      borderRadius: 17,
+      alignItems:
+        'center',
+      justifyContent:
+        'center',
+      marginBottom: 10,
     },
 
     applyText: {
-      ...theme.typography.button,
+      fontSize: 15,
+      fontWeight:
+        '800',
+    },
 
-      color:
-        theme.colors.textInverse,
+    pressed: {
+      transform: [
+        {
+          scale: 0.96,
+        },
+      ],
     },
 
     disabled: {
-      opacity:
-        0.5,
+      opacity: 0.5,
     },
   });
-}
+

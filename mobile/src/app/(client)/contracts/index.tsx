@@ -1,7 +1,9 @@
+// CARETAKE_CLIENT_CONTRACT_LIVE_STATE_V1
 import {
   router,
   useFocusEffect,
 } from 'expo-router';
+import { safeBack } from '@/lib/navigation';
 import React, {
   useCallback,
   useState,
@@ -23,6 +25,10 @@ import {
 import {
   getUserErrorMessage,
 } from '@/lib/user-error';
+import { contractPresentation } from '@/lib/contract-status';
+import {
+  ContractAmbientBackground,
+} from '@/components/care/ContractAmbientBackground';
 import {
   useCaretakeTheme,
 } from '@/hooks/use-caretake-theme';
@@ -41,6 +47,53 @@ function pretty(value?: string | null) {
         part.slice(1),
     )
     .join(' ');
+}
+
+function contractStatusLabel(
+  status?:
+    string |
+    null,
+) {
+  const labels:
+    Record<
+      string,
+      string
+    > = {
+      PENDING_STAFF_APPROVAL:
+        'Waiting for CareTake approval',
+
+      PENDING_CT_CONFIRMATION:
+        'Waiting for caretaker response',
+
+      ACTIVE:
+        'Active',
+
+      CANCELLED:
+        'Cancelled',
+
+      COMPLETED:
+        'Completed',
+
+      TERMINATED:
+        'Closed',
+
+      PAUSED:
+        'Paused',
+
+      SUSPENDED:
+        'Suspended',
+    };
+
+  return status
+    ? (
+        labels[
+          status
+        ] ??
+        pretty(
+          status,
+        )
+      )
+    : 'Unknown';
 }
 
 function dateLabel(value?: string | null) {
@@ -106,8 +159,40 @@ export default function ClientContractsScreen() {
 
   useFocusEffect(
     useCallback(() => {
+      let active = true;
+
       void load();
-    }, [load]),
+
+      /*
+       * CARETAKE_CLIENT_CONTRACT_LIVE_STATE_V1
+       *
+       * Keep recurring-care status current while this screen is visible.
+       * This is intentionally silent: no loading spinner every poll.
+       */
+      const timer =
+        setInterval(() => {
+          void listClientContracts()
+            .then(response => {
+              if (!active) {
+                return;
+              }
+
+              setContracts(
+                response.data ?? [],
+              );
+            })
+            .catch(() => {
+              // Preserve the last known list on transient poll failure.
+            });
+        }, 10000);
+
+      return () => {
+        active = false;
+        clearInterval(timer);
+      };
+    }, [
+      load,
+    ]),
   );
 
   const background =
@@ -138,6 +223,7 @@ export default function ClientContractsScreen() {
         },
       ]}
     >
+      <ContractAmbientBackground />
       <View
         style={[
           styles.header,
@@ -149,7 +235,7 @@ export default function ClientContractsScreen() {
       >
         <Pressable
           onPress={() =>
-            router.back()
+            router.replace('/(client)/account' as any)
           }
           style={styles.headerButton}
         >
@@ -263,7 +349,7 @@ export default function ClientContractsScreen() {
             <Pressable
               onPress={() =>
                 router.push(
-                  '/(client)/contracts/new' as any,
+                  '/(client)/contracts/workspace' as any,
                 )
               }
               style={[
@@ -432,7 +518,7 @@ export default function ClientContractsScreen() {
                           },
                         ]}
                       >
-                        {pretty(
+                        {contractStatusLabel(
                           contract.status,
                         )}
                       </Text>

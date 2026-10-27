@@ -1548,6 +1548,21 @@ if (
       );
     }
 
+    if (
+      row.status ===
+        ContractSessionStatus.RELIEF_REQUESTED ||
+      row.status ===
+        ContractSessionStatus.RELIEF_MATCHING
+    ) {
+      throw new BadRequestException({
+        code:
+          'CONTRACT_RELIEF_IN_PROGRESS',
+
+        message:
+          'Finish the relief process before requesting another schedule change.',
+      });
+    }
+
     if (row.booking) {
       throw new BadRequestException({
         code:
@@ -2469,6 +2484,19 @@ if (
         data:
           row,
       };
+    }
+
+    if (
+      row.status ===
+      ContractSessionStatus.TIME_CHANGE_REQUESTED
+    ) {
+      throw new BadRequestException({
+        code:
+          'CONTRACT_TIME_CHANGE_IN_PROGRESS',
+
+        message:
+          'The pending schedule change must be resolved before relief can be requested.',
+      });
     }
 
     /*

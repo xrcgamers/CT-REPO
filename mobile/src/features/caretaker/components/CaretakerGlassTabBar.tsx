@@ -1,15 +1,41 @@
+// CARETAKE_CARETAKER_NAV_RESTORE_HOME_V1
+// CARETAKE_CARETAKER_TAB_NAV_FIX_V2
 import { GlassView } from 'expo-glass-effect';
 import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { AppSymbol, type AppSymbolName } from '@/features/client/ui/AppSymbol';
 import { useCaretakeTheme } from '@/hooks/use-caretake-theme';
 
-const ITEMS: Record<string, { label: string; icon: AppSymbolName }> = {
-  index: { label: 'Home', icon: 'home' },
-  schedule: { label: 'Activity', icon: 'recent' },
-  caretake: { label: 'Care', icon: 'care' },
-  'caretaker-account': { label: 'Account', icon: 'person' },
-};
+const ITEMS: Array<{
+  name:
+    | 'index'
+    | 'schedule'
+    | 'caretake'
+    | 'caretaker-account';
+  label: string;
+  icon: AppSymbolName;
+}> = [
+  {
+    name: 'index',
+    label: 'Home',
+    icon: 'home',
+  },
+  {
+    name: 'schedule',
+    label: 'Activity',
+    icon: 'recent',
+  },
+  {
+    name: 'caretake',
+    label: 'Care',
+    icon: 'care',
+  },
+  {
+    name: 'caretaker-account',
+    label: 'Account',
+    icon: 'person',
+  },
+];
 
 export function CaretakerGlassTabBar({ state, navigation }: any) {
   const theme = useCaretakeTheme();
@@ -27,31 +53,90 @@ export function CaretakerGlassTabBar({ state, navigation }: any) {
         tintColor={theme.colors.glass}
         style={styles.bar}
       >
-        {Object.entries(ITEMS).map(([name, item]) => {
-          const index = state.routes.findIndex((route: any) => route.name === name);
-          if (index < 0) return null;
+        {ITEMS.map((item) => {
+          const index =
+            state.routes.findIndex(
+              (route: any) =>
+                route.name === item.name,
+            );
 
-          const focused = state.index === index;
+          if (index < 0) {
+            return null;
+          }
+
+          const route =
+            state.routes[index];
+
+          const focused =
+            state.index === index;
+
           return (
             <Pressable
-              key={name}
+              key={item.name}
               accessibilityRole="tab"
               accessibilityLabel={item.label}
-              accessibilityState={{ selected: focused }}
-              onPress={() => navigation.navigate(name)}
+              accessibilityState={{
+                selected: focused,
+              }}
+              onPress={() => {
+                const event =
+                  navigation.emit({
+                    type: 'tabPress',
+                    target:
+                      route.key,
+                    canPreventDefault:
+                      true,
+                  });
+
+                if (
+                  !focused &&
+                  !event.defaultPrevented
+                ) {
+                  navigation.navigate(
+                    route.name,
+                  );
+                }
+              }}
+              onLongPress={() =>
+                navigation.emit({
+                  type: 'tabLongPress',
+                  target:
+                    route.key,
+                })
+              }
               style={[
                 styles.item,
-                name === 'caretake' && styles.careItem,
-                focused && styles.itemActive,
-                name === 'caretake' && focused && styles.careItemActive,
+                item.name === 'caretake' &&
+                  styles.careItem,
+                focused &&
+                  styles.itemActive,
+                item.name === 'caretake' &&
+                  focused &&
+                  styles.careItemActive,
               ]}
             >
               <AppSymbol
                 name={item.icon}
-                size={name === 'caretake' ? 24 : 21}
-                color={focused ? theme.colors.primary : theme.colors.textSecondary}
+                size={
+                  item.name ===
+                  'caretake'
+                    ? 24
+                    : 21
+                }
+                color={
+                  focused
+                    ? theme.colors.primary
+                    : theme.colors.textSecondary
+                }
               />
-              <Text style={[styles.label, focused && styles.labelActive]}>
+
+              <Text
+                style={[
+                  styles.label,
+                  focused &&
+                    styles.labelActive,
+                ]}
+              >
                 {item.label}
               </Text>
             </Pressable>

@@ -1,12 +1,11 @@
 import {
-  Body,
   Controller,
   Get,
   Param,
-  Post,
   Req,
   UseGuards,
 } from '@nestjs/common';
+
 import {
   Role,
 } from '@prisma/client';
@@ -14,18 +13,15 @@ import {
 import {
   JwtAuthGuard,
 } from '../auth/guards/jwt-auth.guard';
+
 import {
   Roles,
 } from '../auth/decorators/roles.decorator';
+
 import {
   RolesGuard,
 } from '../auth/guards/roles.guard';
-import {
-  ConfirmContractPaymentDto,
-} from './dto/confirm-contract-payment.dto';
-import {
-  DeclareContractPaymentDto,
-} from './dto/declare-contract-payment.dto';
+
 import {
   ContractFinanceService,
 } from './contract-finance.service';
@@ -38,7 +34,9 @@ interface AuthenticatedRequest {
   };
 }
 
-@Controller('mobile/finance/contracts')
+@Controller(
+  'mobile/finance/contracts',
+)
 @UseGuards(
   JwtAuthGuard,
   RolesGuard,
@@ -53,6 +51,12 @@ export class ContractFinanceController {
       ContractFinanceService,
   ) {}
 
+  /*
+   * Digital contract payments.
+   *
+   * The client pays CareTake.
+   * There is no caretaker receipt-confirmation step.
+   */
   @Get('payments')
   listMyPayments(
     @Req()
@@ -64,10 +68,28 @@ export class ContractFinanceController {
     );
   }
 
-  @Get(':contractId/billing-periods')
+  /*
+   * Billing-period visibility remains available to contract
+   * participants.
+   *
+   * Payment initiation itself is handled by the Flutterwave
+   * contract controller:
+   *
+   * POST
+   * /mobile/finance/contracts/overtime/...
+   *
+   * POST
+   * /mobile/finance/contracts/overtime/:contractId/billing-periods/:periodId/pay
+   *
+   * depending on the registered Flutterwave controller prefix.
+   */
+  @Get(
+    ':contractId/billing-periods',
+  )
   listBillingPeriods(
     @Req()
     req: AuthenticatedRequest,
+
     @Param('contractId')
     contractId: string,
   ) {
@@ -75,47 +97,6 @@ export class ContractFinanceController {
       req.user.id,
       req.user.role,
       contractId,
-    );
-  }
-
-  @Post(
-    ':contractId/billing-periods/:periodId/declare-payment',
-  )
-  declarePayment(
-    @Req()
-    req: AuthenticatedRequest,
-    @Param('contractId')
-    contractId: string,
-    @Param('periodId')
-    periodId: string,
-    @Body()
-    dto: DeclareContractPaymentDto,
-  ) {
-    return this.service.declarePayment(
-      req.user.id,
-      req.user.role,
-      contractId,
-      periodId,
-      dto,
-    );
-  }
-
-  @Post(
-    'payments/:paymentId/confirm',
-  )
-  confirmPayment(
-    @Req()
-    req: AuthenticatedRequest,
-    @Param('paymentId')
-    paymentId: string,
-    @Body()
-    dto: ConfirmContractPaymentDto,
-  ) {
-    return this.service.confirmPayment(
-      req.user.id,
-      req.user.role,
-      paymentId,
-      dto,
     );
   }
 }

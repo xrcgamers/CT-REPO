@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { FinanceModule } from '../finance/finance.module';
 import { BullModule } from '@nestjs/bullmq';
 
 import {
@@ -26,6 +27,7 @@ import {
 
 @Module({
   imports: [
+    FinanceModule,
     CareCircleModule,
     BullModule.registerQueue({
       name: SESSION_QUEUE,

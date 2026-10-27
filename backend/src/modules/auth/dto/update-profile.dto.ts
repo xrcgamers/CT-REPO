@@ -17,8 +17,4 @@ export class UpdateProfileDto {
   @MinLength(1)
   @MaxLength(100)
   lastName?: string;
-
-  @IsOptional()
-  @IsString()
-  phone?: string;
 }

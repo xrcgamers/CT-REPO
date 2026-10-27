@@ -4,6 +4,9 @@ import { JwtModule } from '@nestjs/jwt';
 import { PassportModule } from '@nestjs/passport';
 
 import { SmsModule } from '../sms/sms.module';
+import { EmailModule } from '../email/email.module';
+import { ContactChangeController } from './contact-change.controller';
+import { ContactChangeService } from './contact-change.service';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
 import { RolesGuard } from './guards/roles.guard';
@@ -45,16 +48,18 @@ import { JwtStrategy } from './strategies/jwt.strategy';
         };
       },
     }),
-
     SmsModule,
+    EmailModule,
   ],
 
   controllers: [
     AuthController,
+    ContactChangeController,
   ],
 
   providers: [
     AuthService,
+    ContactChangeService,
     JwtStrategy,
     RolesGuard,
   ],

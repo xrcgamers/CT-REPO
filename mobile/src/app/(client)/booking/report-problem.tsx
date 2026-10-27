@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
+import { safeBack } from '@/lib/navigation';
 
 import { useCaretakeTheme } from '@/hooks/use-caretake-theme';
 import { reportSessionProblem } from '@/lib/safety-api';
@@ -45,7 +46,7 @@ export default function ReportProblemScreen() {
 
   return (
     <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
-      <Pressable onPress={() => router.back()}><Text style={styles.back}>‹ Back</Text></Pressable>
+      <Pressable onPress={() => safeBack('/(client)/activity')}><Text style={styles.back}>‹ Back</Text></Pressable>
       <Text style={styles.title}>Report a Problem</Text>
       <Text style={styles.body}>
         Reporting a problem pauses automatic completion while the CareTake team reviews the session.

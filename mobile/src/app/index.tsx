@@ -1,39 +1,12 @@
-import { typography as careTypography } from '@/design/typography';
 import { Redirect } from 'expo-router';
-import {
-  ActivityIndicator,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
 
-import { useAuth } from '../context/auth-context';
-import { mobileTheme as theme } from '@/design/theme';
+import { useAuth } from '@/context/auth-context';
 
-export default function IndexScreen() {
-  const {
-    ready,
-    session,
-  } = useAuth();
+export default function RootIndex() {
+  const { ready, session } = useAuth();
 
   if (!ready) {
-    return (
-      <View style={styles.loading}>
-        <Text style={styles.brand}>
-          CareTake
-        </Text>
-
-        <Text style={styles.tagline}>
-          Care. Connected.
-        </Text>
-
-        <ActivityIndicator
-          size="small"
-          color={theme.colors.primary}
-          style={styles.spinner}
-        />
-      </View>
-    );
+    return null;
   }
 
   if (!session) {
@@ -54,27 +27,3 @@ export default function IndexScreen() {
 
   return <Redirect href="/welcome" />;
 }
-
-const styles = StyleSheet.create({
-  loading: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: theme.colors.background,
-  },
-
-  brand: {
-    ...careTypography.body,
-    color: theme.colors.text,
-  },
-
-  tagline: {
-    ...careTypography.body,
-    marginTop: 5,
-    color: theme.colors.textSecondary,
-  },
-
-  spinner: {
-    marginTop: 24,
-  },
-});

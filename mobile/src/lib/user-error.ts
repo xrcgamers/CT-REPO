@@ -143,6 +143,36 @@ export function getApiErrorCode(error: unknown): string | null {
     : null;
 }
 
+function looksTechnical(
+  value: string,
+) {
+  const text =
+    value.toLowerCase();
+
+  return [
+    'prisma',
+    'exception',
+    'stack',
+    'sql',
+    'constraint',
+    'invalid invocation',
+    'cannot read properties',
+    'undefined is not',
+    'internal server',
+    'nestjs',
+    'axios',
+    'fetch failed',
+    'econnrefused',
+    'syntaxerror',
+    'typeerror',
+  ].some(
+    part =>
+      text.includes(
+        part,
+      ),
+  );
+}
+
 export function getUserErrorMessage(
   error: unknown,
   fallback = 'Something went wrong. Please try again.',
@@ -171,8 +201,20 @@ export function getUserErrorMessage(
       if (first) return first.trim();
     }
 
-    if (typeof body?.message === 'string' && body.message.trim()) {
-      return body.message.trim();
+    if (
+      typeof body?.message === 'string' &&
+      body.message.trim()
+    ) {
+      const message =
+        body.message.trim();
+
+      if (
+        !looksTechnical(
+          message,
+        )
+      ) {
+        return message;
+      }
     }
 
     if (error.status === 0) {

@@ -1,3 +1,4 @@
+// CARETAKE_ORDINARY_BOOKING_SETTLEMENT_E2E_V1
 import {
   BadRequestException,
   ForbiddenException,
@@ -13,6 +14,7 @@ import {
   ContractSessionStatus,
   LedgerDirection,
   LedgerEntryType,
+  NotificationType,
   PhysicalPaymentStatus,
   PricingPolicyStatus,
   Prisma,
@@ -751,6 +753,49 @@ export class FinanceService {
       );
 
     if (
+      !result.idempotent &&
+      result.obligation &&
+      result.obligation.amountDue >
+        0
+    ) {
+      await this.safeNotify({
+        userId,
+
+        type:
+          NotificationType.SYSTEM,
+
+        title:
+          'CareTake fee due',
+
+        body:
+          `A CareTake fee of ${result.obligation.currency} ${result.obligation.amountDue.toLocaleString()} is due for this one-off care payment.`,
+
+        data: {
+          event:
+            'COMMISSION_OBLIGATION_CREATED',
+
+          dueAt:
+            result.obligation.dueAt.toISOString(),
+
+          amountDue:
+            result.obligation.amountDue,
+
+          currency:
+            result.obligation.currency,
+        },
+
+        referenceType:
+          'CommissionObligation',
+
+        referenceId:
+          result.obligation.id,
+
+        actionRequired:
+          true,
+      });
+    }
+
+    if (
       result.payment.status === PhysicalPaymentStatus.CONFIRMED_RECEIVED &&
       result.payment.bookingId
     ) {
@@ -1171,6 +1216,24 @@ export class FinanceService {
         : sum;
     }, 0);
 
+    const paymentPendingAmount =
+      obligations.reduce(
+        (
+          sum,
+          row,
+        ) =>
+          row.status ===
+          CommissionStatus.PAYMENT_PENDING
+            ? sum +
+              Math.max(
+                0,
+                row.amountDue -
+                  row.amountPaid,
+              )
+            : sum,
+        0,
+      );
+
     const matchingRestricted =
       restrictMatchingWhenOverdue &&
       overdueAmount >= thresholdAmount &&
@@ -1182,6 +1245,7 @@ export class FinanceService {
         currency: 'UGX',
         outstandingAmount,
         overdueAmount,
+        paymentPendingAmount,
         thresholdAmount,
         settlementDeadlineDays,
         gracePeriodDays,

@@ -1,3 +1,4 @@
+// CARETAKE_CONFIRM_BOUNDARY_TRACE_V1
 import {
   Body,
   Controller,
@@ -123,6 +124,12 @@ async retryMatching(
   @Req() req: any,
   @Param('id') id: string,
 ) {
+    console.log(
+      '[confirm-trace][backend] confirm endpoint reached',
+      {
+        bookingId: id,
+      },
+    );
   return this.matchingService.retryClientMatching(
     req.user.id,
     id,

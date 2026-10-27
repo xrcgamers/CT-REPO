@@ -36,9 +36,9 @@ export class StartClientRegistrationDto {
   })
   phone!: string;
 
-  @ApiProperty({ minLength: 15, maxLength: 128 })
+  @ApiProperty({ minLength: 8, maxLength: 128 })
   @IsString()
-  @MinLength(15)
+  @MinLength(8)
   @MaxLength(128)
   password!: string;
 

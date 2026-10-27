@@ -19,15 +19,16 @@ export type ContractDuration =
   | 'THREE_MONTHS';
 
 export type ContractStatus =
+  | 'DRAFT'
   | 'PENDING_STAFF_APPROVAL'
+  | 'PENDING_CLIENT_PAYMENT'
   | 'PENDING_CT_CONFIRMATION'
+  | 'PENDING_CLIENT_ACCEPTANCE'
   | 'ACTIVE'
   | 'PAUSED'
-  | 'SUSPENDED'
-  | 'CANCELLED'
-  | 'TERMINATED'
   | 'COMPLETED'
-  | string;
+  | 'CANCELLED'
+  | 'TERMINATED';
 
 export interface ContractScheduleDayInput {
   dayOfWeek: ContractDay;
@@ -37,12 +38,13 @@ export interface ContractScheduleDayInput {
 
 export interface CreateContractRequestInput {
   serviceType: string;
-  recipientName: string;
+  recipientName?: string;
   serviceLocationId: string;
   frequency: ContractFrequency;
   startDate: string;
   endDate: string;
   activityNames: string[];
+  carePlanSnapshot?: Record<string, unknown>;
   scheduleDays: ContractScheduleDayInput[];
   sameCaretakerPreferred: boolean;
   preferredCaretakerId?: string;
@@ -86,6 +88,59 @@ export interface ContractCaretaker {
   };
 }
 
+export interface ContractOvertimeCharge {
+  id: string;
+
+  currency: string;
+
+  requestedMinutes: number;
+  normalPaidMinutes: number;
+  freeThresholdMinutes: number;
+  billableMinutes: number;
+
+  overtimeHourlyRate: number;
+
+  amountDue: number;
+  amountPaid: number;
+
+  status:
+    | 'NOT_REQUIRED'
+    | 'PAYMENT_REQUIRED'
+    | 'PENDING_PAYMENT'
+    | 'PAID'
+    | 'CANCELLED'
+    | 'REFUNDED';
+
+  paymentRequiredAt?: string | null;
+  paidAt?: string | null;
+
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface ContractOperationalSession {
+  id: string;
+
+  status: string;
+
+  startedAt?: string | null;
+  finishRequestedAt?: string | null;
+  completionConfirmedAt?: string | null;
+  completedAt?: string | null;
+
+  actualWorkedSeconds?: number | null;
+
+  overtimeStartedAt?: string | null;
+}
+
+export interface ClientContractSessionActions {
+  canRequestTimeChange: boolean;
+  canApproveRelief: boolean;
+  canOpenCare: boolean;
+  timeChangePending: boolean;
+  reliefPending: boolean;
+}
+
 export interface ClientContractSession {
   id: string;
   serviceDate: string;
@@ -109,11 +164,20 @@ export interface ClientContractSession {
   proposedReliefCaretaker?: ContractCaretaker | null;
   isReliefCaretaker?: boolean;
 
+  actions?:
+    ClientContractSessionActions;
+
   booking?: {
     id: string;
     publicCode: string;
     status: string;
+
+    session?: ContractOperationalSession | null;
   } | null;
+
+  overtimeCharge?:
+    | ContractOvertimeCharge
+    | null;
 }
 
 export interface ClientContractSummary {
@@ -139,6 +203,11 @@ export interface ClientContractSummary {
 
 export interface ClientContractDetail
   extends ClientContractSummary {
+  actions?: {
+    canCancelContract: boolean;
+    canRequestAmendment: boolean;
+  };
+
   sessions: ClientContractSession[];
 
   amendments?: Array<{
@@ -147,6 +216,16 @@ export interface ClientContractDetail
     status: string;
     reason?: string | null;
     createdAt: string;
+
+    clientAcknowledgedAt?: string | null;
+    caretakerAcknowledgedAt?: string | null;
+
+    effectiveFrom?: string | null;
+    rejectedAt?: string | null;
+    rejectionReason?: string | null;
+
+    previousValues?: unknown;
+    proposedValues?: unknown;
   }>;
 }
 
@@ -503,4 +582,20 @@ export async function requestClientContractTimeChanges(
   }
 
   return results;
+}
+
+
+export function acknowledgeContractAmendment(
+  amendmentId: string,
+) {
+  return authenticatedRequest<
+    ApiEnvelope<unknown>
+  >(
+    `/mobile/contract-amendments/${encodeURIComponent(
+      amendmentId,
+    )}/acknowledge`,
+    {
+      method: 'PATCH',
+    },
+  );
 }

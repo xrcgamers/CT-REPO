@@ -1,8 +1,9 @@
+// CARETAKE_CONTRACT_NEW_JSX_FIX_V1
 import {
   router,
   useLocalSearchParams,
 } from 'expo-router';
-import React, {
+import {
   useEffect,
   useMemo,
   useState,
@@ -21,12 +22,10 @@ import {
   listCareRecipients,
   listServiceLocations,
 } from '@/lib/booking-api';
-
 import {
   listFavouriteCaretakers,
   type FavouriteCaretaker,
 } from '@/lib/care-circle-retention-api';
-
 import {
   createClientContract,
   getContractPriceQuote,
@@ -38,18 +37,83 @@ import {
   type ContractPriceQuote,
   type ContractScheduleDayInput,
 } from '@/lib/contracts-api';
-
+import {
+  getClientServiceWorkspace,
+  type ClientServiceWorkspace,
+  type WorkspaceServiceType,
+} from '@/lib/service-workspace-api';
 import {
   getUserErrorMessage,
 } from '@/lib/user-error';
 
 import {
+  ContractAmbientBackground,
+} from '@/components/care/ContractAmbientBackground';
+import {
+  CareWorkspaceNotice,
+} from '@/components/care/CareWorkspaceNotice';
+import {
+  CareTakeCalendarSheet,
+} from '@/components/date/CareTakeCalendarSheet';
+import {
+  CareTakeTimeSheet,
+} from '@/components/date/CareTakeTimeSheet';
+import {
+  WorkspaceNeedsSection,
+} from '@/features/client/booking/WorkspaceNeedsSection';
+import {
+  typography as careTypography,
+} from '@/design/typography';
+import {
   useCaretakeTheme,
 } from '@/hooks/use-caretake-theme';
 
-import {
-  ACTIVITIES,
-} from '@/features/client/services';
+const PURPLE = '#7C3AED';
+const PURPLE_SOFT = '#F3E8FF';
+
+const SERVICES: Array<{
+  code: WorkspaceServiceType;
+  label: string;
+}> = [
+  {
+    code: 'BABY_CARE',
+    label: 'Baby Care',
+  },
+  {
+    code: 'ELDERLY_CARE',
+    label: 'Elderly Care',
+  },
+  {
+    code: 'SPECIAL_NEEDS_CARE',
+    label: 'Special Needs Care',
+  },
+  {
+    code: 'HOME_CARE',
+    label: 'Home Care',
+  },
+];
+
+const DAYS: Array<{
+  code: ContractDay;
+  label: string;
+}> = [
+  { code: 'MONDAY', label: 'Mon' },
+  { code: 'TUESDAY', label: 'Tue' },
+  { code: 'WEDNESDAY', label: 'Wed' },
+  { code: 'THURSDAY', label: 'Thu' },
+  { code: 'FRIDAY', label: 'Fri' },
+  { code: 'SATURDAY', label: 'Sat' },
+  { code: 'SUNDAY', label: 'Sun' },
+];
+
+const STEPS = [
+  'Care',
+  'People & place',
+  'Schedule',
+  'Care plan',
+  'Caretaker',
+  'Review',
+] as const;
 
 type RecipientOption = {
   id: string;
@@ -61,184 +125,23 @@ type LocationOption = {
   id: string;
   label?: string | null;
   addressText: string;
-  latitude: number;
-  longitude: number;
-  providerPlaceId?: string | null;
-  updatedAt?: string;
+  latitude?: number | null;
+  longitude?: number | null;
 };
 
-function normalizedText(
-  value?: string | null,
-) {
-  return (
-    value ?? ''
-  )
-    .trim()
-    .toLocaleLowerCase()
-    .replace(/\s+/g, ' ');
+function isoDate(date: Date) {
+  const y = date.getFullYear();
+  const m = String(
+    date.getMonth() + 1,
+  ).padStart(2, '0');
+  const d = String(
+    date.getDate(),
+  ).padStart(2, '0');
+
+  return `${y}-${m}-${d}`;
 }
 
-function distanceMeters(
-  a: LocationOption,
-  b: LocationOption,
-) {
-  const earthRadius =
-    6_371_000;
-
-  const radians =
-    (value: number) =>
-      value *
-      Math.PI /
-      180;
-
-  const latitudeDelta =
-    radians(
-      b.latitude -
-      a.latitude,
-    );
-
-  const longitudeDelta =
-    radians(
-      b.longitude -
-      a.longitude,
-    );
-
-  const latitudeA =
-    radians(a.latitude);
-
-  const latitudeB =
-    radians(b.latitude);
-
-  const haversine =
-    Math.sin(
-      latitudeDelta / 2,
-    ) ** 2 +
-    Math.cos(latitudeA) *
-      Math.cos(latitudeB) *
-      Math.sin(
-        longitudeDelta / 2,
-      ) ** 2;
-
-  return (
-    2 *
-    earthRadius *
-    Math.asin(
-      Math.min(
-        1,
-        Math.sqrt(haversine),
-      ),
-    )
-  );
-}
-
-function samePresentedLocation(
-  left: LocationOption,
-  right: LocationOption,
-) {
-  if (
-    left.providerPlaceId &&
-    right.providerPlaceId &&
-    left.providerPlaceId ===
-      right.providerPlaceId
-  ) {
-    return true;
-  }
-
-  if (
-    normalizedText(
-      left.addressText,
-    ) !==
-    normalizedText(
-      right.addressText,
-    )
-  ) {
-    return false;
-  }
-
-  return (
-    distanceMeters(
-      left,
-      right,
-    ) <= 2_000
-  );
-}
-
-const DAYS: Array<{
-  code: ContractDay;
-  label: string;
-}> = [
-  {
-    code: 'MONDAY',
-    label: 'Mon',
-  },
-  {
-    code: 'TUESDAY',
-    label: 'Tue',
-  },
-  {
-    code: 'WEDNESDAY',
-    label: 'Wed',
-  },
-  {
-    code: 'THURSDAY',
-    label: 'Thu',
-  },
-  {
-    code: 'FRIDAY',
-    label: 'Fri',
-  },
-  {
-    code: 'SATURDAY',
-    label: 'Sat',
-  },
-  {
-    code: 'SUNDAY',
-    label: 'Sun',
-  },
-];
-
-const SERVICES = [
-  {
-    code: 'BABY_CARE',
-    label: 'Baby care',
-  },
-  {
-    code: 'ELDERLY_CARE',
-    label: 'Elderly care',
-  },
-  {
-    code: 'SPECIAL_NEEDS_CARE',
-    label: 'Special needs care',
-  },
-  {
-    code: 'HOME_CARE',
-    label: 'Home care',
-  },
-] as const;
-
-function isoDate(
-  date: Date,
-) {
-  const year =
-    date.getFullYear();
-
-  const month =
-    String(
-      date.getMonth() + 1,
-    ).padStart(2, '0');
-
-  const day =
-    String(
-      date.getDate(),
-    ).padStart(2, '0');
-
-  return `${year}-${month}-${day}`;
-}
-
-function addMonths(
-  value: string,
-  months: number,
-) {
+function dateFromIso(value: string) {
   const [
     year,
     month,
@@ -248,11 +151,25 @@ function addMonths(
     .map(Number);
 
   const date =
-    new Date(
-      year,
-      month - 1,
-      day,
-    );
+    new Date();
+
+  date.setFullYear(
+    year || date.getFullYear(),
+    (month || date.getMonth() + 1) - 1,
+    day || date.getDate(),
+  );
+
+  date.setHours(12, 0, 0, 0);
+
+  return date;
+}
+
+function addMonths(
+  value: string,
+  months: number,
+) {
+  const date =
+    dateFromIso(value);
 
   date.setMonth(
     date.getMonth() +
@@ -260,6 +177,61 @@ function addMonths(
   );
 
   return isoDate(date);
+}
+
+function timeDate(value: string) {
+  const [
+    hours,
+    minutes,
+  ] = value
+    .split(':')
+    .map(Number);
+
+  const date =
+    new Date();
+
+  date.setHours(
+    Number.isFinite(hours)
+      ? hours
+      : 8,
+    Number.isFinite(minutes)
+      ? minutes
+      : 0,
+    0,
+    0,
+  );
+
+  return date;
+}
+
+function hhmm(date: Date) {
+  return `${String(
+    date.getHours(),
+  ).padStart(2, '0')}:${String(
+    date.getMinutes(),
+  ).padStart(2, '0')}`;
+}
+
+function careWindowMinutes(
+  startTime: string,
+  endTime: string,
+) {
+  const [startHour, startMinute] =
+    startTime.split(':').map(Number);
+  const [endHour, endMinute] =
+    endTime.split(':').map(Number);
+
+  const start =
+    startHour * 60 + startMinute;
+
+  let end =
+    endHour * 60 + endMinute;
+
+  if (end <= start) {
+    end += 24 * 60;
+  }
+
+  return end - start;
 }
 
 function money(
@@ -271,7 +243,7 @@ function money(
   ).toLocaleString()}`;
 }
 
-export default function NewClientContractScreen() {
+export default function NewRecurringCareWorkspace() {
   const theme =
     useCaretakeTheme();
 
@@ -282,154 +254,230 @@ export default function NewClientContractScreen() {
       preferredCaretakerId?: string;
     }>();
 
-  const [options, setOptions] =
-    useState<ContractPricingOptions | null>(
-      null,
-    );
-
-  const [recipients, setRecipients] =
-    useState<RecipientOption[]>([]);
-
-  const [locations, setLocations] =
-    useState<LocationOption[]>([]);
+  const [
+    step,
+    setStep,
+  ] = useState(0);
 
   const [
-    selectedActivities,
-    setSelectedActivities,
+    attempted,
+    setAttempted,
   ] =
-    useState<string[]>([]);
+    useState<
+      Record<number, boolean>
+    >({});
 
-  const [favourites, setFavourites] =
-    useState<FavouriteCaretaker[]>([]);
+  const [
+    loading,
+    setLoading,
+  ] = useState(true);
+
+  const [
+    busy,
+    setBusy,
+  ] = useState(false);
+
+  const [
+    quoteBusy,
+    setQuoteBusy,
+  ] = useState(false);
+
+  const [
+    error,
+    setError,
+  ] = useState('');
+
+  const [
+    options,
+    setOptions,
+  ] =
+    useState<
+      ContractPricingOptions | null
+    >(null);
+
+  const [
+    workspace,
+    setWorkspace,
+  ] =
+    useState<
+      ClientServiceWorkspace | null
+    >(null);
+
+  const [
+    workspaceLoading,
+    setWorkspaceLoading,
+  ] = useState(false);
+
+  const [
+    recipients,
+    setRecipients,
+  ] =
+    useState<
+      RecipientOption[]
+    >([]);
+
+  const [
+    locations,
+    setLocations,
+  ] =
+    useState<
+      LocationOption[]
+    >([]);
+
+  const [
+    favourites,
+    setFavourites,
+  ] =
+    useState<
+      FavouriteCaretaker[]
+    >([]);
+
+  const [
+    serviceType,
+    setServiceType,
+  ] =
+    useState<
+      WorkspaceServiceType
+    >('BABY_CARE');
+
+  const [
+    recipientId,
+    setRecipientId,
+  ] = useState('');
+
+  const [
+    locationId,
+    setLocationId,
+  ] = useState('');
+
+  const [
+    frequency,
+    setFrequency,
+  ] =
+    useState<
+      ContractFrequency | null
+    >(null);
+
+  const [
+    duration,
+    setDuration,
+  ] =
+    useState<
+      ContractDuration | null
+    >(null);
+
+  const [
+    startDate,
+    setStartDate,
+  ] = useState(
+    isoDate(
+      new Date(
+        Date.now() +
+          24 *
+            60 *
+            60 *
+            1000,
+      ),
+    ),
+  );
+
+  const [
+    days,
+    setDays,
+  ] =
+    useState<
+      ContractDay[]
+    >([]);
+
+  const [
+    startTime,
+    setStartTime,
+  ] =
+    useState('08:00');
+
+  const [
+    endTime,
+    setEndTime,
+  ] =
+    useState('12:00');
+
+  const [
+    activities,
+    setActivities,
+  ] =
+    useState<
+      string[]
+    >([]);
 
   const [
     preferredCaretakerId,
     setPreferredCaretakerId,
-  ] = useState('');
-
-  const [loading, setLoading] =
-    useState(true);
-
-  const [submitting, setSubmitting] =
-    useState(false);
-
-  const [quoteLoading, setQuoteLoading] =
-    useState(false);
-
-  const [error, setError] =
-    useState<string | null>(null);
+  ] =
+    useState('');
 
   const [
-    actionError,
-    setActionError,
+    notes,
+    setNotes,
   ] =
-    useState<string | null>(null);
+    useState('');
 
-  const [quote, setQuote] =
-    useState<ContractPriceQuote | null>(
-      null,
-    );
-
-  const [serviceType, setServiceType] =
+  const [
+    quote,
+    setQuote,
+  ] =
     useState<
-      typeof SERVICES[number]['code']
-    >('BABY_CARE');
+      ContractPriceQuote | null
+    >(null);
 
-  const [recipientId, setRecipientId] =
-    useState('');
+  const [
+    showDate,
+    setShowDate,
+  ] =
+    useState(false);
 
-  const [locationId, setLocationId] =
-    useState('');
+  const [
+    showStartTime,
+    setShowStartTime,
+  ] =
+    useState(false);
 
-  const [frequency, setFrequency] =
-    useState<ContractFrequency | null>(
-      null,
-    );
+  const [
+    showEndTime,
+    setShowEndTime,
+  ] =
+    useState(false);
 
-  const [duration, setDuration] =
-    useState<ContractDuration | null>(
-      null,
-    );
-
-  const [startDate, setStartDate] =
-    useState(
-      isoDate(
-        new Date(
-          Date.now() +
-            24 * 60 * 60 * 1000,
-        ),
-      ),
-    );
-
-  const [selectedDays, setSelectedDays] =
-    useState<ContractDay[]>([]);
-
-  const [startTime, setStartTime] =
-    useState('08:00');
-
-  const [endTime, setEndTime] =
-    useState('12:00');
-
-  const [notes, setNotes] =
-    useState('');
-
-  const requiredDays =
+  const frequencyOption =
     options?.frequencies.find(
-      (item) =>
+      item =>
         item.code ===
         frequency,
-    )?.daysPerWeek ?? 0;
+    );
 
-  const durationMonths =
+  const durationOption =
     options?.durations.find(
-      (item) =>
+      item =>
         item.code ===
         duration,
-    )?.months ?? 0;
+    );
+
+  const requiredDays =
+    frequencyOption?.daysPerWeek ??
+    0;
 
   const endDate =
-    durationMonths > 0
+    durationOption
       ? addMonths(
           startDate,
-          durationMonths,
+          durationOption.months,
         )
       : '';
 
   const selectedRecipient =
     recipients.find(
-      (item) =>
+      item =>
         item.id ===
         recipientId,
-    );
-
-  const visibleLocations =
-    useMemo(
-      () => {
-        const result:
-          LocationOption[] = [];
-
-        for (
-          const location
-          of locations
-        ) {
-          if (
-            !result.some(
-              existing =>
-                samePresentedLocation(
-                  existing,
-                  location,
-                ),
-            )
-          ) {
-            result.push(
-              location,
-            );
-          }
-        }
-
-        return result;
-      },
-      [locations],
     );
 
   const selectedLocation =
@@ -444,46 +492,118 @@ export default function NewClientContractScreen() {
       ContractScheduleDayInput[]
     >(
       () =>
-        selectedDays.map(
-          (dayOfWeek) => ({
+        days.map(
+          dayOfWeek => ({
             dayOfWeek,
             startTime,
             endTime,
           }),
         ),
       [
-        selectedDays,
+        days,
         startTime,
         endTime,
       ],
     );
 
-  useEffect(() => {
-    let active = true;
+  const eligibleFavourites =
+    favourites.filter(
+      favourite =>
+        favourite.verificationStatus ===
+          'CARETAKE_APPROVED' &&
+        favourite.serviceTypes.includes(
+          serviceType,
+        ),
+    );
 
-    async function bootstrap() {
+  const recipientRequired =
+    workspace?.service.recipientMode !==
+    'NONE';
+
+  const homeCareEstimatedMinutes =
+    useMemo(() => {
+      if (
+        serviceType !== 'HOME_CARE' ||
+        activities.length === 0
+      ) {
+        return null;
+      }
+
+      const selectedCodes =
+        new Set(
+          (workspace?.service.categories ?? [])
+            .flatMap(category => category.items)
+            .filter(item =>
+              activities.includes(item.displayName),
+            )
+            .map(item => item.code),
+        );
+
+      const factors =
+        (workspace?.pricing.factors ?? [])
+          .filter(
+            factor =>
+              factor.serviceItemCode &&
+              selectedCodes.has(factor.serviceItemCode),
+          );
+
+      if (
+        factors.length !== selectedCodes.size ||
+        factors.some(
+          factor =>
+            factor.estimatedMinutes == null ||
+            factor.estimatedMinutes <= 0,
+        )
+      ) {
+        return null;
+      }
+
+      const raw =
+        factors.reduce(
+          (total, factor) =>
+            total + (factor.estimatedMinutes ?? 0),
+          0,
+        );
+
+      const increment =
+        workspace?.pricing.servicePolicy
+          ?.durationIncrementMinutes ?? 30;
+
+      return Math.ceil(raw / increment) * increment;
+    }, [
+      activities,
+      serviceType,
+      workspace,
+    ]);
+
+  useEffect(() => {
+    let active =
+      true;
+
+    void (async () => {
       setLoading(true);
-      setError(null);
+      setError('');
 
       try {
         const [
-          pricingResponse,
+          pricing,
           recipientResponse,
           locationResponse,
           favouriteResponse,
-        ] = await Promise.all([
-          getContractPricingOptions(),
-          listCareRecipients(''),
-          listServiceLocations(''),
-          listFavouriteCaretakers(),
-        ]);
+        ] =
+          await Promise.all([
+            getContractPricingOptions(),
+            listCareRecipients(''),
+            listServiceLocations(''),
+            listFavouriteCaretakers(),
+          ]);
 
         if (!active) {
           return;
         }
 
         setOptions(
-          pricingResponse.data,
+          pricing.data,
         );
 
         setRecipients(
@@ -495,25 +615,64 @@ export default function NewClientContractScreen() {
         );
 
         setFavourites(
-          favouriteResponse.data ?? [],
+          favouriteResponse.data ??
+            [],
         );
 
-        const requestedService =
+        const requested =
           SERVICES.find(
             item =>
               item.code ===
               params.serviceType,
           );
 
-        if (requestedService) {
+        if (requested) {
           setServiceType(
-            requestedService.code,
+            requested.code,
           );
         }
 
+        setFrequency(
+          pricing.data
+            .frequencies[0]
+            ?.code ?? null,
+        );
+
+        setDuration(
+          pricing.data
+            .durations[0]
+            ?.code ?? null,
+        );
+
+        const requestedRecipient =
+          (
+            recipientResponse.data as RecipientOption[]
+          ).find(
+            item =>
+              item.id ===
+              params.careRecipientId,
+          );
+
+        setRecipientId(
+          requestedRecipient?.id ??
+            (
+              recipientResponse.data as RecipientOption[]
+            )[0]?.id ??
+            '',
+        );
+
+        setLocationId(
+          (
+            locationResponse.data as LocationOption[]
+          )[0]?.id ?? '',
+        );
+
         if (
           params.preferredCaretakerId &&
-          favouriteResponse.data.some(
+          (
+            favouriteResponse.data ??
+            []
+          ).some(
             item =>
               item.caretakerId ===
               params.preferredCaretakerId,
@@ -521,59 +680,6 @@ export default function NewClientContractScreen() {
         ) {
           setPreferredCaretakerId(
             params.preferredCaretakerId,
-          );
-        }
-
-        const firstFrequency =
-          pricingResponse
-            .data
-            .frequencies[0];
-
-        const firstDuration =
-          pricingResponse
-            .data
-            .durations[0];
-
-        if (firstFrequency) {
-          setFrequency(
-            firstFrequency.code,
-          );
-        }
-
-        if (firstDuration) {
-          setDuration(
-            firstDuration.code,
-          );
-        }
-
-        const requestedRecipient =
-          recipientResponse.data.find(
-            item =>
-              item.id ===
-              params.careRecipientId,
-          );
-
-        if (requestedRecipient) {
-          setRecipientId(
-            requestedRecipient.id,
-          );
-        } else if (
-          recipientResponse
-            .data[0]
-        ) {
-          setRecipientId(
-            recipientResponse
-              .data[0].id,
-          );
-        }
-
-        if (
-          locationResponse
-            .data[0]
-        ) {
-          setLocationId(
-            locationResponse
-              .data[0].id,
           );
         }
       } catch (cause) {
@@ -590,12 +696,11 @@ export default function NewClientContractScreen() {
           setLoading(false);
         }
       }
-    }
-
-    void bootstrap();
+    })();
 
     return () => {
-      active = false;
+      active =
+        false;
     };
   }, [
     params.serviceType,
@@ -604,216 +709,316 @@ export default function NewClientContractScreen() {
   ]);
 
   useEffect(() => {
+    let active =
+      true;
+
+    setWorkspaceLoading(
+      true,
+    );
+
+    setWorkspace(null);
+    setActivities([]);
+
+    void getClientServiceWorkspace(
+      serviceType,
+    )
+      .then(response => {
+        if (!active) {
+          return;
+        }
+
+        if (
+          !response.data.service
+            .supportsRecurring
+        ) {
+          throw new Error(
+            'Recurring care is not available for this service.',
+          );
+        }
+
+        setWorkspace(
+          response.data,
+        );
+      })
+      .catch(cause => {
+        if (active) {
+          setError(
+            getUserErrorMessage(
+              cause,
+              'This recurring-care service is not configured yet.',
+            ),
+          );
+        }
+      })
+      .finally(() => {
+        if (active) {
+          setWorkspaceLoading(
+            false,
+          );
+        }
+      });
+
+    return () => {
+      active =
+        false;
+    };
+  }, [
+    serviceType,
+  ]);
+
+  useEffect(() => {
     setQuote(null);
-    setActionError(null);
   }, [
     frequency,
     duration,
     startDate,
-    selectedDays,
+    days,
     startTime,
     endTime,
-    selectedActivities,
+    activities,
+    serviceType,
+    recipientId,
+    locationId,
   ]);
-
-  useEffect(() => {
-    if (
-      !visibleLocations.length
-    ) {
-      return;
-    }
-
-    if (
-      selectedLocation &&
-      visibleLocations.some(
-        item =>
-          item.id ===
-          selectedLocation.id,
-      )
-    ) {
-      return;
-    }
-
-    if (selectedLocation) {
-      const representative =
-        visibleLocations.find(
-          item =>
-            samePresentedLocation(
-              item,
-              selectedLocation,
-            ),
-        );
-
-      if (representative) {
-        setLocationId(
-          representative.id,
-        );
-        return;
-      }
-    }
-
-    setLocationId(
-      visibleLocations[0].id,
-    );
-  }, [
-    visibleLocations,
-    selectedLocation,
-  ]);
-
-  useEffect(() => {
-    setSelectedActivities([]);
-  }, [serviceType]);
-
-  const eligibleFavourites =
-    favourites.filter(
-      favourite =>
-        favourite.verificationStatus ===
-          'CARETAKE_APPROVED' &&
-        favourite.serviceTypes.includes(
-          serviceType,
-        ),
-    );
 
   useEffect(() => {
     if (
       preferredCaretakerId &&
       !eligibleFavourites.some(
-        favourite =>
-          favourite.caretakerId ===
+        item =>
+          item.caretakerId ===
           preferredCaretakerId,
       )
     ) {
-      setPreferredCaretakerId('');
+      setPreferredCaretakerId(
+        '',
+      );
     }
   }, [
     serviceType,
-    preferredCaretakerId,
     favourites,
+    preferredCaretakerId,
   ]);
 
-  function toggleActivity(
-    title: string,
+  function validate(
+    currentStep = step,
   ) {
-    setSelectedActivities(
+    if (
+      currentStep === 0 &&
+      (!workspace ||
+        !workspace.service
+          .supportsRecurring)
+    ) {
+      return 'This service is not ready for recurring care.';
+    }
+
+    if (
+      currentStep === 1
+    ) {
+      if (
+        recipientRequired &&
+        !recipientId
+      ) {
+        return 'Choose who needs care.';
+      }
+
+      if (!locationId) {
+        return 'Choose a saved care location.';
+      }
+    }
+
+    if (
+      currentStep === 2
+    ) {
+      if (!frequency) {
+        return 'Choose how often care should happen.';
+      }
+
+      if (!duration) {
+        return 'Choose how long the arrangement should run.';
+      }
+
+      if (
+        days.length !==
+        requiredDays
+      ) {
+        return `Choose exactly ${requiredDays} care days.`;
+      }
+
+      if (
+        startTime ===
+        endTime
+      ) {
+        return 'Start and end time cannot be the same.';
+      }
+    }
+
+    if (
+      currentStep === 3
+    ) {
+      const minimum =
+        workspace?.pricing
+          .servicePolicy
+          ?.minimumActivities ??
+        1;
+
+      if (
+        activities.length <
+        minimum
+      ) {
+        return `Choose at least ${minimum} care ${
+          minimum === 1
+            ? 'item'
+            : 'items'
+        }.`;
+      }
+
+      if (
+        serviceType === 'HOME_CARE' &&
+        homeCareEstimatedMinutes != null &&
+        careWindowMinutes(
+          startTime,
+          endTime,
+        ) < homeCareEstimatedMinutes
+      ) {
+        return `The selected Home Care tasks need about ${Math.floor(
+          homeCareEstimatedMinutes / 60,
+        )}h ${homeCareEstimatedMinutes % 60}m. Increase the daily care window in Schedule.`;
+      }
+    }
+
+    if (
+      currentStep === 5 &&
+      !quote
+    ) {
+      return 'Check the recurring-care price before submitting.';
+    }
+
+    return '';
+  }
+
+  function next() {
+    setAttempted(
+      current => ({
+        ...current,
+        [step]:
+          true,
+      }),
+    );
+
+    const problem =
+      validate(step);
+
+    if (problem) {
+      setError(problem);
+      return;
+    }
+
+    setError('');
+    setStep(
       current =>
-        current.includes(
-          title,
-        )
-          ? current.filter(
-              item =>
-                item !==
-                title,
-            )
-          : [
-              ...current,
-              title,
-            ],
+        Math.min(
+          STEPS.length - 1,
+          current + 1,
+        ),
+    );
+  }
+
+  function previous() {
+    setError('');
+    setStep(
+      current =>
+        Math.max(
+          0,
+          current - 1,
+        ),
     );
   }
 
   function toggleDay(
     day: ContractDay,
   ) {
-    setSelectedDays(
-      (current) => {
+    setDays(current => {
+      if (
+        current.includes(
+          day,
+        )
+      ) {
+        return current.filter(
+          value =>
+            value !== day,
+        );
+      }
+
+      if (
+        current.length >=
+        requiredDays
+      ) {
+        return current;
+      }
+
+      return [
+        ...current,
+        day,
+      ];
+    });
+  }
+
+  function toggleActivity(
+    item: string,
+  ) {
+    const maximum =
+      workspace?.pricing
+        .servicePolicy
+        ?.maximumActivities ??
+      null;
+
+    setActivities(
+      current => {
         if (
-          current.includes(day)
+          current.includes(
+            item,
+          )
         ) {
           return current.filter(
-            (item) =>
-              item !== day,
+            value =>
+              value !== item,
           );
         }
 
         if (
-          requiredDays > 0 &&
+          maximum != null &&
           current.length >=
-            requiredDays
+            maximum
         ) {
           return current;
         }
 
         return [
           ...current,
-          day,
+          item,
         ];
       },
     );
   }
 
-  function validateSchedule() {
-    const expectedDays =
-      frequency === 'FIVE_DAYS_WEEK'
-        ? 5
-        : 3;
-    if (!frequency) {
-      return 'Choose how often care should happen.';
-    }
-
-    if (!duration) {
-      return 'Choose how long the recurring-care arrangement should run.';
-    }
-
-    if (!startDate.trim()) {
-      return 'Enter a start date.';
-    }
-
-    if (!selectedDays.length) {
-      return 'Choose the recurring care days.';
-    }
-
-    if (
-      selectedDays.length !==
-      expectedDays
-    ) {
-      return `Choose exactly ${expectedDays} care days for this frequency.`;
-    }
-
-    if (
-      !startTime.trim() ||
-      !endTime.trim()
-    ) {
-      return 'Enter the start and end time.';
-    }
-
-    return null;
-  }
-
-  function validateForQuote() {
-    return validateSchedule();
-  }
-
-  function validateForSubmit() {
-    if (!recipientId) {
-      return 'Choose who needs care.';
-    }
-
-    if (!locationId) {
-      return 'Choose a saved care location.';
-    }
-
-    if (
-      selectedActivities.length < 1
-    ) {
-      return 'Choose at least one care activity.';
-    }
-
-    return validateSchedule();
-  }
-
-  async function previewPrice() {
-    setActionError(null);
-
+  async function price() {
     const problem =
-      validateForQuote();
+      validate(2);
 
     if (problem) {
-      setActionError(problem);
+      setError(problem);
+      setAttempted(
+        current => ({
+          ...current,
+          2: true,
+        }),
+      );
       return;
     }
 
-    setQuoteLoading(true);
-    setError(null);
+    setQuoteBusy(true);
+    setError('');
 
     try {
       const response =
@@ -829,44 +1034,30 @@ export default function NewClientContractScreen() {
         response.data,
       );
     } catch (cause) {
-      setActionError(
+      setError(
         getUserErrorMessage(
           cause,
           'We could not calculate the recurring-care price.',
         ),
       );
     } finally {
-      setQuoteLoading(false);
+      setQuoteBusy(false);
     }
   }
 
   async function submit() {
-    setActionError(null);
-
     const problem =
-      validateForSubmit();
+      validate(5);
 
     if (problem) {
-      setActionError(problem);
+      setError(problem);
       return;
     }
 
-    if (!quote) {
-      setActionError(
-        'Check the recurring-care price before submitting the request.',
-      );
-      return;
-    }
-
-    setSubmitting(true);
-    setError(null);
+    setBusy(true);
+    setError('');
 
     try {
-      /*
-       * Refresh the authoritative quote immediately
-       * before submission. The backend remains the
-       * pricing authority.
-       */
       await getContractPriceQuote({
         frequency:
           frequency!,
@@ -875,19 +1066,96 @@ export default function NewClientContractScreen() {
         scheduleDays,
       });
 
+      const recipientName =
+        recipientRequired
+          ? [
+              selectedRecipient?.firstName,
+              selectedRecipient?.lastName,
+            ]
+              .filter(Boolean)
+              .join(' ')
+              .trim()
+          : '';
+
+      const carePlanSnapshot = {
+        schemaVersion: 1,
+        serviceType,
+        serviceDefinitionId:
+          workspace?.service.definitionId ??
+          null,
+        pricingPolicyId:
+          workspace?.pricing.policyId ??
+          null,
+
+        recipient:
+          recipientRequired
+            ? {
+                careRecipientId:
+                  recipientId,
+                name:
+                  recipientName,
+              }
+            : null,
+
+        location:
+          selectedLocation
+            ? {
+                serviceLocationId:
+                  locationId,
+                label:
+                  selectedLocation.label ??
+                  null,
+                addressText:
+                  selectedLocation.addressText,
+              }
+            : {
+                serviceLocationId:
+                  locationId,
+              },
+
+        selectedItems:
+          workspace?.service.categories.flatMap(
+            category =>
+              category.items
+                .filter(item =>
+                  activities.includes(
+                    item.displayName,
+                  ),
+                )
+                .map(item => ({
+                  code:
+                    item.code,
+                  displayName:
+                    item.displayName,
+                  itemKind:
+                    item.itemKind,
+                  recipientScope:
+                    item.recipientScope,
+                  quantityMode:
+                    item.quantityMode,
+                })),
+          ) ??
+          activities.map(
+            displayName => ({
+              displayName,
+            }),
+          ),
+
+        notes:
+          notes.trim() ||
+          null,
+
+        capturedAt:
+          new Date().toISOString(),
+      };
+
       const response =
         await createClientContract({
           serviceType,
           recipientName:
-            [
-              selectedRecipient
-                ?.firstName,
-              selectedRecipient
-                ?.lastName,
-            ]
-              .filter(Boolean)
-              .join(' ')
-              .trim(),
+            recipientRequired
+              ? recipientName
+              : undefined,
           serviceLocationId:
             locationId,
           frequency:
@@ -895,15 +1163,15 @@ export default function NewClientContractScreen() {
           startDate,
           endDate,
           activityNames:
-            selectedActivities,
+            activities,
+
+          carePlanSnapshot,
           scheduleDays,
           sameCaretakerPreferred:
             true,
-
           preferredCaretakerId:
             preferredCaretakerId ||
             undefined,
-
           notes:
             notes.trim() ||
             undefined,
@@ -913,64 +1181,40 @@ export default function NewClientContractScreen() {
         `/(client)/contracts/${response.data.id}` as any,
       );
     } catch (cause) {
-      setActionError(
+      setError(
         getUserErrorMessage(
           cause,
           'We could not submit the recurring-care request.',
         ),
       );
     } finally {
-      setSubmitting(false);
+      setBusy(false);
     }
   }
 
-  const background =
-    theme.colors.background;
-
-  const surface =
-    theme.colors.surface;
-
-  const text =
-    theme.colors.text;
-
-  const muted =
-    theme.colors.textSecondary;
-
-  const border =
-    theme.colors.border;
-
-  const primary =
-    theme.colors.primary;
-
-  const inputStyle = [
-    styles.input,
-    {
-      color: text,
-      backgroundColor:
-        surface,
-      borderColor:
-        border,
-    },
-  ];
-
-  if (loading) {
+  if (
+    loading
+  ) {
     return (
       <View
         style={[
-          styles.loadingScreen,
+          styles.center,
           {
             backgroundColor:
-              background,
+              theme.colors
+                .background,
           },
         ]}
       >
         <ActivityIndicator
-          color={primary}
+          color={PURPLE}
         />
 
         <Text
           style={{
-            color: muted,
+            color:
+              theme.colors
+                .textSecondary,
           }}
         >
           Preparing recurring care…
@@ -979,58 +1223,148 @@ export default function NewClientContractScreen() {
     );
   }
 
+  const inline =
+    attempted[step]
+      ? validate(step)
+      : '';
+
   return (
     <View
       style={[
         styles.screen,
         {
           backgroundColor:
-            background,
+            theme.colors
+              .background,
         },
       ]}
     >
+      <ContractAmbientBackground />
+
       <View
         style={[
           styles.header,
           {
             borderBottomColor:
-              border,
+              theme.colors
+                .border,
+            backgroundColor:
+              theme.colors
+                .surface,
           },
         ]}
       >
         <Pressable
           onPress={() =>
-            router.back()
+            router.replace(
+              '/(client)/contracts/workspace' as any,
+            )
+          }
+        >
+          <Text
+            style={
+              styles.back
+            }
+          >
+            Workspace
+          </Text>
+        </Pressable>
+
+        <View
+          style={
+            styles.headerCenter
           }
         >
           <Text
             style={[
-              styles.back,
+              styles.headerTitle,
               {
-                color: primary,
+                color:
+                  theme.colors
+                    .text,
               },
             ]}
           >
-            Back
+            Recurring care
+          </Text>
+
+          <Text
+            style={[
+              styles.headerSub,
+              {
+                color:
+                  theme.colors
+                    .textSecondary,
+              },
+            ]}
+          >
+            Step {step + 1} of{' '}
+            {STEPS.length}
+          </Text>
+        </View>
+
+        <Pressable
+          onPress={() =>
+            router.replace(
+              '/(client)/care' as any,
+            )
+          }
+        >
+          <Text
+            style={
+              styles.close
+            }
+          >
+            Close
           </Text>
         </Pressable>
+      </View>
 
-        <Text
-          style={[
-            styles.headerTitle,
-            {
-              color: text,
-            },
-          ]}
-        >
-          Arrange recurring care
-        </Text>
+      <View
+        style={
+          styles.progressWrap
+        }
+      >
+        {STEPS.map(
+          (
+            label,
+            index,
+          ) => (
+            <View
+              key={label}
+              style={
+                styles.progressItem
+              }
+            >
+              <View
+                style={[
+                  styles.dot,
+                  index <=
+                    step &&
+                    styles.dotActive,
+                ]}
+              />
 
-        <View
-          style={{
-            width: 42,
-          }}
-        />
+              <Text
+                numberOfLines={1}
+                style={[
+                  styles.progressLabel,
+                  {
+                    color:
+                      index ===
+                      step
+                        ? PURPLE
+                        : theme
+                            .colors
+                            .textSecondary,
+                  },
+                ]}
+              >
+                {label}
+              </Text>
+            </View>
+          ),
+        )}
       </View>
 
       <ScrollView
@@ -1039,990 +1373,1331 @@ export default function NewClientContractScreen() {
         }
         keyboardShouldPersistTaps="handled"
       >
-        <Text
+        <View
           style={[
-            styles.intro,
-            {
-              color: muted,
-            },
-          ]}
-        >
-          Choose the regular schedule you need. CareTake reviews the request before a caretaker is confirmed.
-        </Text>
-
-        {error ? (
-          <View
-            style={[
-              styles.errorCard,
-              {
-                backgroundColor:
-                  surface,
-                borderColor:
-                  border,
-              },
-            ]}
-          >
-            <Text
-              style={{
-                color: text,
-              }}
-            >
-              {error}
-            </Text>
-          </View>
-        ) : null}
-
-        <Section
-          title="Who needs care?"
-          textColor={text}
-        >
-          {recipients.length ? (
-            recipients.map(
-              (recipient) => (
-                <Choice
-                  key={
-                    recipient.id
-                  }
-                  selected={
-                    recipientId ===
-                    recipient.id
-                  }
-                  label={[
-                    recipient.firstName,
-                    recipient.lastName,
-                  ]
-                    .filter(Boolean)
-                    .join(' ')}
-                  onPress={() =>
-                    setRecipientId(
-                      recipient.id,
-                    )
-                  }
-                  textColor={text}
-                  mutedColor={muted}
-                  borderColor={border}
-                  primaryColor={primary}
-                  surfaceColor={surface}
-                />
-              ),
-            )
-          ) : (
-            <Text
-              style={{
-                color: muted,
-              }}
-            >
-              Add a care recipient from Account before arranging recurring care.
-            </Text>
-          )}
-        </Section>
-
-        <Section
-          title="Type of care"
-          textColor={text}
-        >
-          <View
-            style={
-              styles.wrap
-            }
-          >
-            {SERVICES.map(
-              item => (
-                <Choice
-                  key={
-                    item.code
-                  }
-                  compact
-                  selected={
-                    serviceType ===
-                    item.code
-                  }
-                  label={
-                    item.label
-                  }
-                  onPress={() =>
-                    setServiceType(
-                      item.code,
-                    )
-                  }
-                  textColor={text}
-                  mutedColor={muted}
-                  borderColor={border}
-                  primaryColor={primary}
-                  surfaceColor={surface}
-                />
-              ),
-            )}
-          </View>
-        </Section>
-
-        <Section
-          title="Where is care needed?"
-          textColor={text}
-        >
-          {visibleLocations.length ? (
-            visibleLocations.map(
-              location => (
-                <Choice
-                  key={
-                    location.id
-                  }
-                  selected={
-                    locationId ===
-                    location.id
-                  }
-                  label={
-                    location.label?.trim() ||
-                    location.addressText
-                  }
-                  detail={
-                    location.label?.trim()
-                      ? location.addressText
-                      : undefined
-                  }
-                  onPress={() =>
-                    setLocationId(
-                      location.id,
-                    )
-                  }
-                  textColor={text}
-                  mutedColor={muted}
-                  borderColor={border}
-                  primaryColor={primary}
-                  surfaceColor={surface}
-                />
-              ),
-            )
-          ) : (
-            <Text
-              style={{
-                color: muted,
-              }}
-            >
-              Add a saved care location before arranging recurring care.
-            </Text>
-          )}
-        </Section>
-
-        <Section
-          title="How often?"
-          textColor={text}
-        >
-          <View
-            style={
-              styles.wrap
-            }
-          >
-            {options?.frequencies.map(
-              item => (
-                <Choice
-                  key={
-                    item.code
-                  }
-                  compact
-                  selected={
-                    frequency ===
-                    item.code
-                  }
-                  label={
-                    item.label
-                  }
-                  onPress={() =>
-                    setFrequency(
-                      item.code,
-                    )
-                  }
-                  textColor={text}
-                  mutedColor={muted}
-                  borderColor={border}
-                  primaryColor={primary}
-                  surfaceColor={surface}
-                />
-              ),
-            )}
-          </View>
-        </Section>
-
-        <Section
-          title="For how long?"
-          textColor={text}
-        >
-          <View
-            style={
-              styles.wrap
-            }
-          >
-            {options?.durations.map(
-              item => (
-                <Choice
-                  key={
-                    item.code
-                  }
-                  compact
-                  selected={
-                    duration ===
-                    item.code
-                  }
-                  label={
-                    item.label
-                  }
-                  onPress={() =>
-                    setDuration(
-                      item.code,
-                    )
-                  }
-                  textColor={text}
-                  mutedColor={muted}
-                  borderColor={border}
-                  primaryColor={primary}
-                  surfaceColor={surface}
-                />
-              ),
-            )}
-          </View>
-        </Section>
-
-        <Section
-          title="Start date"
-          textColor={text}
-        >
-          <TextInput
-            value={startDate}
-            onChangeText={
-              setStartDate
-            }
-            placeholder="YYYY-MM-DD"
-            placeholderTextColor={
-              muted
-            }
-            autoCapitalize="none"
-            style={inputStyle}
-          />
-
-          {endDate ? (
-            <Text
-              style={[
-                styles.help,
-                {
-                  color: muted,
-                },
-              ]}
-            >
-              Planned end date: {endDate}
-            </Text>
-          ) : null}
-        </Section>
-
-        <Section
-          title={`Care days${requiredDays ? ` — choose ${requiredDays}` : ''}`}
-          textColor={text}
-        >
-          <View
-            style={
-              styles.wrap
-            }
-          >
-            {DAYS.map(
-              day => (
-                <Choice
-                  key={
-                    day.code
-                  }
-                  compact
-                  selected={
-                    selectedDays.includes(
-                      day.code,
-                    )
-                  }
-                  label={
-                    day.label
-                  }
-                  onPress={() =>
-                    toggleDay(
-                      day.code,
-                    )
-                  }
-                  textColor={text}
-                  mutedColor={muted}
-                  borderColor={border}
-                  primaryColor={primary}
-                  surfaceColor={surface}
-                />
-              ),
-            )}
-          </View>
-        </Section>
-
-        <Section
-          title="Care time"
-          textColor={text}
-        >
-          <View
-            style={
-              styles.timeRow
-            }
-          >
-            <View
-              style={
-                styles.timeField
-              }
-            >
-              <Text
-                style={[
-                  styles.fieldLabel,
-                  {
-                    color: muted,
-                  },
-                ]}
-              >
-                Start
-              </Text>
-
-              <TextInput
-                value={startTime}
-                onChangeText={
-                  setStartTime
-                }
-                placeholder="08:00"
-                placeholderTextColor={
-                  muted
-                }
-                style={inputStyle}
-              />
-            </View>
-
-            <View
-              style={
-                styles.timeField
-              }
-            >
-              <Text
-                style={[
-                  styles.fieldLabel,
-                  {
-                    color: muted,
-                  },
-                ]}
-              >
-                End
-              </Text>
-
-              <TextInput
-                value={endTime}
-                onChangeText={
-                  setEndTime
-                }
-                placeholder="12:00"
-                placeholderTextColor={
-                  muted
-                }
-                style={inputStyle}
-              />
-            </View>
-          </View>
-
-          {options ? (
-            <Text
-              style={[
-                styles.help,
-                {
-                  color: muted,
-                },
-              ]}
-            >
-              Daily care must follow CareTake's current recurring-care limits. The backend checks the minimum and maximum duration before accepting the request.
-            </Text>
-          ) : null}
-        </Section>
-
-        <Section
-          title="Care activities"
-          textColor={text}
-        >
-          <Text
-            style={[
-              styles.help,
-              {
-                color: muted,
-              },
-            ]}
-          >
-            Select the activities needed for each recurring care visit.
-          </Text>
-
-          <View
-            style={
-              styles.activityList
-            }
-          >
-            {ACTIVITIES[
-              serviceType
-            ].map(item => (
-              <ToggleChoice
-              key={item}
-              selected={
-                selectedActivities.includes(
-                  item,
-                )
-              }
-              label={item}
-              onPress={() =>
-                toggleActivity(
-                  item,
-                )
-              }
-              textColor={text}
-              mutedColor={muted}
-              borderColor={border}
-              primaryColor={primary}
-              surfaceColor={surface}
-              />
-            ))}
-          </View>
-        </Section>
-
-        <Section
-          title="Preferred caretaker"
-          textColor={text}
-        >
-          <Text
-            style={[
-              styles.help,
-              {
-                color: muted,
-              },
-            ]}
-          >
-            Optional. You can ask CareTake to try one of your eligible favourite caretakers first.
-          </Text>
-
-          <Choice
-            selected={
-              !preferredCaretakerId
-            }
-            label="No specific caretaker"
-            detail="CareTake will match an eligible primary caretaker for the full recurring schedule."
-            onPress={() =>
-              setPreferredCaretakerId('')
-            }
-            textColor={text}
-            mutedColor={muted}
-            borderColor={border}
-            primaryColor={primary}
-            surfaceColor={surface}
-          />
-
-          {eligibleFavourites.map(
-            favourite => (
-              <Choice
-                key={
-                  favourite.caretakerId
-                }
-                selected={
-                  preferredCaretakerId ===
-                  favourite.caretakerId
-                }
-                label={
-                  favourite.firstName
-                }
-                detail={
-                  favourite.rating
-                    ? `Favourite caretaker · Rating ${favourite.rating}`
-                    : 'Favourite caretaker'
-                }
-                onPress={() =>
-                  setPreferredCaretakerId(
-                    favourite.caretakerId,
-                  )
-                }
-                textColor={text}
-                mutedColor={muted}
-                borderColor={border}
-                primaryColor={primary}
-                surfaceColor={surface}
-              />
-            ),
-          )}
-
-          {!eligibleFavourites.length ? (
-            <View
-              style={[
-                styles.infoCard,
-                {
-                  borderColor:
-                    border,
-                  backgroundColor:
-                    surface,
-                },
-              ]}
-            >
-              <Text
-                style={[
-                  styles.infoBody,
-                  {
-                    color: muted,
-                  },
-                ]}
-              >
-                You do not currently have an available favourite caretaker for this service. CareTake can still match another eligible caretaker.
-              </Text>
-            </View>
-          ) : null}
-
-          {preferredCaretakerId ? (
-            <View
-              style={[
-                styles.infoCard,
-                {
-                  borderColor:
-                    border,
-                  backgroundColor:
-                    surface,
-                },
-              ]}
-            >
-              <Text
-                style={[
-                  styles.infoBody,
-                  {
-                    color: muted,
-                  },
-                ]}
-              >
-                This is a preference, not a direct assignment. CareTake still checks service eligibility, the complete recurring schedule, conflicts and previous declines. If your preferred caretaker cannot take the contract, another eligible caretaker may be matched.
-              </Text>
-            </View>
-          ) : null}
-        </Section>
-
-        <Section
-          title="Caretaker continuity"
-          textColor={text}
-        >
-          <View
-            style={[
-              styles.infoCard,
-              {
-                borderColor:
-                  border,
-                backgroundColor:
-                  surface,
-              },
-            ]}
-          >
-            <Text
-              style={[
-                styles.infoTitle,
-                {
-                  color: text,
-                },
-              ]}
-            >
-              Same caretaker preferred
-            </Text>
-
-            <Text
-              style={[
-                styles.infoBody,
-                {
-                  color: muted,
-                },
-              ]}
-            >
-              CareTake will try to keep one primary caretaker for your recurring schedule. If that caretaker cannot cover the schedule, another eligible caretaker may be matched. Relief can be arranged for individual sessions when needed.
-            </Text>
-          </View>
-        </Section>
-
-        <Section
-          title="Anything else?"
-          textColor={text}
-        >
-          <TextInput
-            value={notes}
-            onChangeText={
-              setNotes
-            }
-            placeholder="Optional notes for the recurring care request"
-            placeholderTextColor={
-              muted
-            }
-            multiline
-            style={[
-              inputStyle,
-              styles.notes,
-            ]}
-          />
-        </Section>
-
-        <Text
-          style={[
-            styles.help,
-            {
-              color: muted,
-              marginBottom: 8,
-            },
-          ]}
-        >
-          Complete the schedule to check the price. Recipient, activities and caretaker preference do not change the recurring-care price.
-        </Text>
-
-        {actionError ? (
-          <View
-            accessibilityRole="alert"
-            style={[
-              styles.actionErrorCard,
-              {
-                borderColor:
-                  '#B42318',
-              },
-            ]}
-          >
-            <Text
-              style={[
-                styles.actionErrorText,
-                {
-                  color:
-                    '#B42318',
-                },
-              ]}
-            >
-              {actionError}
-            </Text>
-          </View>
-        ) : null}
-
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Check recurring-care price"
-          disabled={
-            quoteLoading ||
-            submitting
-          }
-          onPress={() =>
-            void previewPrice()
-          }
-          style={[
-            styles.secondaryButton,
-            {
-              borderColor:
-                primary,
-              opacity:
-                quoteLoading ||
-                submitting
-                  ? 0.6
-                  : 1,
-            },
-          ]}
-        >
-          {quoteLoading ? (
-            <ActivityIndicator
-              color={primary}
-            />
-          ) : (
-            <Text
-              style={[
-                styles.secondaryButtonText,
-                {
-                  color: primary,
-                },
-              ]}
-            >
-              {quote
-                ? 'Refresh recurring-care price'
-                : 'Check recurring-care price'}
-            </Text>
-          )}
-        </Pressable>
-
-        {quote ? (
-          <View
-            style={[
-              styles.quoteCard,
-              {
-                backgroundColor:
-                  surface,
-                borderColor:
-                  border,
-              },
-            ]}
-          >
-            <Text
-              style={[
-                styles.quoteLabel,
-                {
-                  color: muted,
-                },
-              ]}
-            >
-              Current recurring-care quote
-            </Text>
-
-            <Text
-              style={[
-                styles.quoteAmount,
-                {
-                  color: text,
-                },
-              ]}
-            >
-              {money(
-                quote.currency,
-                quote.finalAmount,
-              )}
-            </Text>
-
-            <Text
-              style={[
-                styles.help,
-                {
-                  color: muted,
-                },
-              ]}
-            >
-              {quote.serviceDateCount} planned care days. Pricing is calculated by CareTake using the active pricing policy.
-            </Text>
-          </View>
-        ) : null}
-
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Submit recurring-care request"
-          disabled={
-            submitting
-          }
-          onPress={() =>
-            void submit()
-          }
-          style={[
-            styles.submitButton,
+            styles.stepCard,
             {
               backgroundColor:
-                primary,
-              opacity:
-                submitting
-                  ? 0.55
-                  : 1,
+                theme.colors
+                  .surface,
+              borderColor:
+                theme.colors
+                  .border,
             },
           ]}
         >
-          {submitting ? (
-            <ActivityIndicator
-              color="#FFFFFF"
-            />
-          ) : (
-            <Text
-              style={
-                styles.submitButtonText
-              }
-            >
-              Submit recurring-care request
-            </Text>
-          )}
-        </Pressable>
-
-        <Text
-          style={[
-            styles.footerNote,
-            {
-              color: muted,
-            },
-          ]}
-        >
-          Submitting does not immediately assign a caretaker. CareTake reviews the request and the selected primary caretaker must accept before the contract becomes active.
-        </Text>
-      </ScrollView>
-    </View>
-  );
-}
-
-function Section(
-  props: {
-    title: string;
-    textColor: string;
-    children:
-      React.ReactNode;
-  },
-) {
-  return (
-    <View
-      style={
-        styles.section
-      }
-    >
-      <Text
-        style={[
-          styles.sectionTitle,
-          {
-            color:
-              props.textColor,
-          },
-        ]}
-      >
-        {props.title}
-      </Text>
-
-      {props.children}
-    </View>
-  );
-}
-
-function ToggleChoice(
-  props: {
-    selected: boolean;
-    label: string;
-    detail?: string;
-    onPress: () => void;
-    textColor: string;
-    mutedColor: string;
-    borderColor: string;
-    primaryColor: string;
-    surfaceColor: string;
-  },
-) {
-  return (
-    <Pressable
-      accessibilityRole="checkbox"
-      accessibilityState={{
-        checked:
-          props.selected,
-      }}
-      onPress={
-        props.onPress
-      }
-      style={[
-        styles.activityRow,
-        {
-          backgroundColor:
-            props.surfaceColor,
-
-          borderColor:
-            props.selected
-              ? props.primaryColor
-              : props.borderColor,
-        },
-      ]}
-    >
-      <View
-        style={[
-          styles.checkbox,
-          {
-            borderColor:
-              props.selected
-                ? props.primaryColor
-                : props.borderColor,
-
-            backgroundColor:
-              props.selected
-                ? props.primaryColor
-                : 'transparent',
-          },
-        ]}
-      >
-        {props.selected ? (
           <Text
             style={
-              styles.checkmark
+              styles.stepEyebrow
             }
           >
-            ✓
+            {STEPS[
+              step
+            ].toUpperCase()}
           </Text>
-        ) : null}
-      </View>
+
+          {step === 0 ? (
+            <>
+              <Text
+                style={[
+                  styles.title,
+                  {
+                    color:
+                      theme.colors
+                        .text,
+                  },
+                ]}
+              >
+                What regular care
+                do you need?
+              </Text>
+
+              <Text
+                style={[
+                  styles.helper,
+                  {
+                    color:
+                      theme.colors
+                        .textSecondary,
+                  },
+                ]}
+              >
+                Service questions
+                and care items come
+                from the active
+                CareTake workspace.
+              </Text>
+
+              {SERVICES.map(
+                item => (
+                  <Choice
+                    key={
+                      item.code
+                    }
+                    selected={
+                      serviceType ===
+                      item.code
+                    }
+                    label={
+                      item.label
+                    }
+                    onPress={() =>
+                      setServiceType(
+                        item.code,
+                      )
+                    }
+                    theme={
+                      theme
+                    }
+                  />
+                ),
+              )}
+
+              {workspaceLoading ? (
+                <View
+                  style={
+                    styles.loadingRow
+                  }
+                >
+                  <ActivityIndicator
+                    size="small"
+                    color={
+                      PURPLE
+                    }
+                  />
+
+                  <Text
+                    style={[
+                      styles.helper,
+                      {
+                        color:
+                          theme
+                            .colors
+                            .textSecondary,
+                      },
+                    ]}
+                  >
+                    Loading service
+                    rules…
+                  </Text>
+                </View>
+              ) : workspace ? (
+                <View
+                  style={
+                    styles.policyNote
+                  }
+                >
+                  <Text
+                    style={
+                      styles.policyTitle
+                    }
+                  >
+                    {
+                      workspace
+                        .service
+                        .displayName
+                    }
+                  </Text>
+
+                  <Text
+                    style={
+                      styles.policyBody
+                    }
+                  >
+                    {workspace.service
+                      .clientIntroText ||
+                      workspace.service
+                        .shortDescription ||
+                      'Configured by CareTake.'}
+                  </Text>
+                </View>
+              ) : null}
+            </>
+          ) : null}
+
+          {step === 1 ? (
+            <>
+              <Text
+                style={[
+                  styles.title,
+                  {
+                    color:
+                      theme.colors
+                        .text,
+                  },
+                ]}
+              >
+                Who and where?
+              </Text>
+
+              {recipientRequired ? (
+                <>
+                  <Text
+                    style={[
+                      styles.subhead,
+                      {
+                        color:
+                          theme
+                            .colors
+                            .text,
+                      },
+                    ]}
+                  >
+                    Who needs care?
+                  </Text>
+
+                  {recipients.length ? (
+                    recipients.map(
+                      recipient => (
+                        <Choice
+                          key={
+                            recipient.id
+                          }
+                          selected={
+                            recipientId ===
+                            recipient.id
+                          }
+                          label={[
+                            recipient.firstName,
+                            recipient.lastName,
+                          ]
+                            .filter(
+                              Boolean,
+                            )
+                            .join(
+                              ' ',
+                            )}
+                          onPress={() =>
+                            setRecipientId(
+                              recipient.id,
+                            )
+                          }
+                          theme={
+                            theme
+                          }
+                        />
+                      ),
+                    )
+                  ) : (
+                    <Text
+                      style={[
+                        styles.helper,
+                        {
+                          color:
+                            theme
+                              .colors
+                              .textSecondary,
+                        },
+                      ]}
+                    >
+                      Add a person
+                      you care for
+                      from Account.
+                    </Text>
+                  )}
+                </>
+              ) : (
+                <View
+                  style={
+                    styles.policyNote
+                  }
+                >
+                  <Text
+                    style={
+                      styles.policyTitle
+                    }
+                  >
+                    Home Care
+                  </Text>
+
+                  <Text
+                    style={
+                      styles.policyBody
+                    }
+                  >
+                    No recipient
+                    profile is needed.
+                  </Text>
+                </View>
+              )}
+
+              <Text
+                style={[
+                  styles.subhead,
+                  {
+                    color:
+                      theme.colors
+                        .text,
+                  },
+                ]}
+              >
+                Care location
+              </Text>
+
+              {locations.length ? (
+                locations.map(
+                  location => (
+                    <Choice
+                      key={
+                        location.id
+                      }
+                      selected={
+                        locationId ===
+                        location.id
+                      }
+                      label={
+                        location.label ||
+                        location.addressText
+                      }
+                      detail={
+                        location.label
+                          ? location.addressText
+                          : undefined
+                      }
+                      onPress={() =>
+                        setLocationId(
+                          location.id,
+                        )
+                      }
+                      theme={
+                        theme
+                      }
+                    />
+                  ),
+                )
+              ) : (
+                <Text
+                  style={[
+                    styles.helper,
+                    {
+                      color:
+                        theme.colors
+                          .textSecondary,
+                    },
+                  ]}
+                >
+                  Add a saved
+                  location from
+                  Account.
+                </Text>
+              )}
+
+              <Text
+                style={[
+                  styles.helper,
+                  {
+                    color:
+                      theme.colors
+                        .textSecondary,
+                  },
+                ]}
+              >
+                The map above shows
+                the selected saved
+                place. Coordinates
+                stay hidden.
+              </Text>
+            </>
+          ) : null}
+
+          {step === 2 ? (
+            <>
+              <Text
+                style={[
+                  styles.title,
+                  {
+                    color:
+                      theme.colors
+                        .text,
+                  },
+                ]}
+              >
+                Build the schedule
+              </Text>
+
+              <Text
+                style={[
+                  styles.subhead,
+                  {
+                    color:
+                      theme.colors
+                        .text,
+                  },
+                ]}
+              >
+                Frequency
+              </Text>
+
+              {options?.frequencies.map(
+                item => (
+                  <Choice
+                    key={
+                      item.code
+                    }
+                    selected={
+                      frequency ===
+                      item.code
+                    }
+                    label={
+                      item.label
+                    }
+                    detail={`${money(
+                      options.currency,
+                      item.weeklyRate,
+                    )} / week`}
+                    onPress={() => {
+                      setFrequency(
+                        item.code,
+                      );
+                      setDays(
+                        [],
+                      );
+                    }}
+                    theme={
+                      theme
+                    }
+                  />
+                ),
+              )}
+
+              <Text
+                style={[
+                  styles.subhead,
+                  {
+                    color:
+                      theme.colors
+                        .text,
+                  },
+                ]}
+              >
+                Contract length
+              </Text>
+
+              {options?.durations.map(
+                item => (
+                  <Choice
+                    key={
+                      item.code
+                    }
+                    selected={
+                      duration ===
+                      item.code
+                    }
+                    label={
+                      item.label
+                    }
+                    onPress={() =>
+                      setDuration(
+                        item.code,
+                      )
+                    }
+                    theme={
+                      theme
+                    }
+                  />
+                ),
+              )}
+
+              <Text
+                style={[
+                  styles.subhead,
+                  {
+                    color:
+                      theme.colors
+                        .text,
+                  },
+                ]}
+              >
+                Start date
+              </Text>
+
+              <Pressable
+                style={[
+                  styles.select,
+                  {
+                    borderColor:
+                      theme.colors
+                        .border,
+                  },
+                ]}
+                onPress={() =>
+                  setShowDate(
+                    true,
+                  )
+                }
+              >
+                <Text
+                  style={[
+                    styles.selectText,
+                    {
+                      color:
+                        theme.colors
+                          .text,
+                    },
+                  ]}
+                >
+                  {startDate}
+                </Text>
+              </Pressable>
+
+              <Text
+                style={[
+                  styles.helper,
+                  {
+                    color:
+                      theme.colors
+                        .textSecondary,
+                  },
+                ]}
+              >
+                Ends{' '}
+                {endDate ||
+                  'after you choose a duration'}.
+              </Text>
+
+              <Text
+                style={[
+                  styles.subhead,
+                  {
+                    color:
+                      theme.colors
+                        .text,
+                  },
+                ]}
+              >
+                Care days · choose{' '}
+                {requiredDays}
+              </Text>
+
+              <View
+                style={
+                  styles.dayRow
+                }
+              >
+                {DAYS.map(
+                  day => (
+                    <Pressable
+                      key={
+                        day.code
+                      }
+                      onPress={() =>
+                        toggleDay(
+                          day.code,
+                        )
+                      }
+                      style={[
+                        styles.day,
+                        days.includes(
+                          day.code,
+                        ) &&
+                          styles.dayActive,
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.dayText,
+                          days.includes(
+                            day.code,
+                          ) &&
+                            styles.dayTextActive,
+                        ]}
+                      >
+                        {day.label}
+                      </Text>
+                    </Pressable>
+                  ),
+                )}
+              </View>
+
+              <View
+                style={
+                  styles.timeRow
+                }
+              >
+                <View
+                  style={{
+                    flex: 1,
+                  }}
+                >
+                  <Text
+                    style={[
+                      styles.label,
+                      {
+                        color:
+                          theme
+                            .colors
+                            .textSecondary,
+                      },
+                    ]}
+                  >
+                    Starts
+                  </Text>
+
+                  <Pressable
+                    style={[
+                      styles.select,
+                      {
+                        borderColor:
+                          theme
+                            .colors
+                            .border,
+                      },
+                    ]}
+                    onPress={() =>
+                      setShowStartTime(
+                        true,
+                      )
+                    }
+                  >
+                    <Text
+                      style={[
+                        styles.selectText,
+                        {
+                          color:
+                            theme
+                              .colors
+                              .text,
+                        },
+                      ]}
+                    >
+                      {startTime}
+                    </Text>
+                  </Pressable>
+                </View>
+
+                <View
+                  style={{
+                    flex: 1,
+                  }}
+                >
+                  <Text
+                    style={[
+                      styles.label,
+                      {
+                        color:
+                          theme
+                            .colors
+                            .textSecondary,
+                      },
+                    ]}
+                  >
+                    Ends
+                  </Text>
+
+                  <Pressable
+                    style={[
+                      styles.select,
+                      {
+                        borderColor:
+                          theme
+                            .colors
+                            .border,
+                      },
+                    ]}
+                    onPress={() =>
+                      setShowEndTime(
+                        true,
+                      )
+                    }
+                  >
+                    <Text
+                      style={[
+                        styles.selectText,
+                        {
+                          color:
+                            theme
+                              .colors
+                              .text,
+                        },
+                      ]}
+                    >
+                      {endTime}
+                    </Text>
+                  </Pressable>
+                </View>
+              </View>
+
+              <Pressable
+                disabled={
+                  quoteBusy
+                }
+                onPress={() =>
+                  void price()
+                }
+                style={[
+                  styles.quoteButton,
+                  quoteBusy &&
+                    styles.disabled,
+                ]}
+              >
+                <Text
+                  style={
+                    styles.quoteText
+                  }
+                >
+                  {quoteBusy
+                    ? 'Checking price…'
+                    : 'Check recurring-care price'}
+                </Text>
+              </Pressable>
+
+              {quote ? (
+                <View
+                  style={
+                    styles.quoteCard
+                  }
+                >
+                  <Text
+                    style={
+                      styles.quoteAmount
+                    }
+                  >
+                    {money(
+                      quote.currency,
+                      quote.finalAmount,
+                    )}
+                  </Text>
+
+                  <Text
+                    style={
+                      styles.quoteMeta
+                    }
+                  >
+                    {
+                      quote.serviceDateCount
+                    }{' '}
+                    care dates
+                  </Text>
+                </View>
+              ) : null}
+            </>
+          ) : null}
+
+          {step === 3 ? (
+            <>
+              <Text
+                style={[
+                  styles.title,
+                  {
+                    color:
+                      theme.colors
+                        .text,
+                  },
+                ]}
+              >
+                Build the care plan
+              </Text>
+
+              {workspace ? (
+                <>
+                <WorkspaceNeedsSection
+                  categories={
+                    workspace
+                      .service
+                      .categories
+                  }
+                  pricingFactors={
+                    workspace
+                      .pricing
+                      .factors
+                  }
+                  currency={
+                    workspace
+                      .pricing
+                      .currency
+                  }
+                  selected={
+                    activities
+                  }
+                  onToggle={
+                    toggleActivity
+                  }
+                  notes={
+                    notes
+                  }
+                  onNotesChange={
+                    setNotes
+                  }
+                  minimumActivities={
+                    workspace
+                      .pricing
+                      .servicePolicy
+                      ?.minimumActivities
+                  }
+                  maximumActivities={
+                    workspace
+                      .pricing
+                      .servicePolicy
+                      ?.maximumActivities
+                  }
+                  maximumChargeableActivities={
+                    workspace
+                      .pricing
+                      .servicePolicy
+                      ?.maximumChargeableActivities
+                  }
+                />
+
+                {serviceType === 'HOME_CARE' ? (
+                  <View style={styles.workloadCard}>
+                    <Text style={styles.workloadTitle}>
+                      {homeCareEstimatedMinutes != null
+                        ? `Estimated daily time: ${Math.floor(homeCareEstimatedMinutes / 60)}h ${homeCareEstimatedMinutes % 60}m`
+                        : 'Daily time estimate'}
+                    </Text>
+                    <Text style={styles.workloadBody}>
+                      {homeCareEstimatedMinutes != null
+                        ? 'This is based on the Home Care tasks you selected. You can keep this care window or make it longer in Schedule.'
+                        : 'Some selected tasks do not have an Admin time estimate yet. Set the daily care window in Schedule.'}
+                    </Text>
+                  </View>
+                ) : null}
+                </>
+              ) : (
+                <View
+                  style={
+                    styles.loadingRow
+                  }
+                >
+                  <ActivityIndicator
+                    size="small"
+                    color={
+                      PURPLE
+                    }
+                  />
+
+                  <Text
+                    style={[
+                      styles.helper,
+                      {
+                        color:
+                          theme
+                            .colors
+                            .textSecondary,
+                      },
+                    ]}
+                  >
+                    Loading care
+                    options…
+                  </Text>
+                </View>
+              )}
+            </>
+          ) : null}
+
+          {step === 4 ? (
+            <>
+              <Text
+                style={[
+                  styles.title,
+                  {
+                    color:
+                      theme.colors
+                        .text,
+                  },
+                ]}
+              >
+                Caretaker preference
+              </Text>
+
+              <Text
+                style={[
+                  styles.helper,
+                  {
+                    color:
+                      theme.colors
+                        .textSecondary,
+                  },
+                ]}
+              >
+                Your preferred
+                caretaker is a
+                preference, not a
+                guarantee. CareTake
+                checks the complete
+                schedule and
+                eligibility.
+              </Text>
+
+              <Choice
+                selected={
+                  !preferredCaretakerId
+                }
+                label="Match me automatically"
+                detail="CareTake finds an eligible primary caretaker."
+                onPress={() =>
+                  setPreferredCaretakerId(
+                    '',
+                  )
+                }
+                theme={
+                  theme
+                }
+              />
+
+              {eligibleFavourites.map(
+                favourite => (
+                  <Choice
+                    key={
+                      favourite.caretakerId
+                    }
+                    selected={
+                      preferredCaretakerId ===
+                      favourite.caretakerId
+                    }
+                    label={
+                      favourite.firstName
+                    }
+                    detail={
+                      favourite.rating
+                        ? `Favourite · ${favourite.rating} rating`
+                        : 'Favourite caretaker'
+                    }
+                    onPress={() =>
+                      setPreferredCaretakerId(
+                        favourite.caretakerId,
+                      )
+                    }
+                    theme={
+                      theme
+                    }
+                  />
+                ),
+              )}
+            </>
+          ) : null}
+
+          {step === 5 ? (
+            <>
+              <Text
+                style={[
+                  styles.title,
+                  {
+                    color:
+                      theme.colors
+                        .text,
+                  },
+                ]}
+              >
+                Review recurring care
+              </Text>
+
+              <Review
+                label="Service"
+                value={
+                  workspace
+                    ?.service
+                    .displayName ||
+                  SERVICES.find(
+                    item =>
+                      item.code ===
+                      serviceType,
+                  )?.label ||
+                  serviceType
+                }
+                theme={
+                  theme
+                }
+              />
+
+              {recipientRequired ? (
+                <Review
+                  label="Who"
+                  value={[
+                    selectedRecipient
+                      ?.firstName,
+                    selectedRecipient
+                      ?.lastName,
+                  ]
+                    .filter(Boolean)
+                    .join(' ') ||
+                    'Not selected'}
+                  theme={
+                    theme
+                  }
+                />
+              ) : null}
+
+              <Review
+                label="Location"
+                value={
+                  selectedLocation
+                    ?.label ||
+                  selectedLocation
+                    ?.addressText ||
+                  'Not selected'
+                }
+                theme={
+                  theme
+                }
+              />
+
+              <Review
+                label="Frequency"
+                value={
+                  frequencyOption
+                    ?.label ||
+                  'Not selected'
+                }
+                theme={
+                  theme
+                }
+              />
+
+              <Review
+                label="Dates"
+                value={`${startDate} → ${endDate}`}
+                theme={
+                  theme
+                }
+              />
+
+              <Review
+                label="Days"
+                value={days
+                  .map(
+                    day =>
+                      DAYS.find(
+                        value =>
+                          value.code ===
+                          day,
+                      )?.label,
+                  )
+                  .filter(Boolean)
+                  .join(', ')}
+                theme={
+                  theme
+                }
+              />
+
+              <Review
+                label="Time"
+                value={`${startTime}–${endTime}`}
+                theme={
+                  theme
+                }
+              />
+
+              <Review
+                label="Care plan"
+                value={
+                  activities.join(
+                    ' • ',
+                  ) ||
+                  'None'
+                }
+                theme={
+                  theme
+                }
+              />
+
+              <View
+                style={
+                  styles.operationalNote
+                }
+              >
+                <Text
+                  style={
+                    styles.operationalTitle
+                  }
+                >
+                  Upcoming care
+                </Text>
+
+                <Text
+                  style={
+                    styles.operationalBody
+                  }
+                >
+                  The recurring
+                  arrangement stays
+                  here. Each upcoming
+                  occurrence becomes
+                  a normal CareTake
+                  booking inside the
+                  operational
+                  materialization
+                  window.
+                </Text>
+              </View>
+
+              {!quote ? (
+                <Pressable
+                  disabled={
+                    quoteBusy
+                  }
+                  onPress={() =>
+                    void price()
+                  }
+                  style={[
+                    styles.quoteButton,
+                    quoteBusy &&
+                      styles.disabled,
+                  ]}
+                >
+                  <Text
+                    style={
+                      styles.quoteText
+                    }
+                  >
+                    {quoteBusy
+                      ? 'Checking price…'
+                      : 'Check price before submission'}
+                  </Text>
+                </Pressable>
+              ) : (
+                <View
+                  style={
+                    styles.quoteCard
+                  }
+                >
+                  <Text
+                    style={
+                      styles.quoteAmount
+                    }
+                  >
+                    {money(
+                      quote.currency,
+                      quote.finalAmount,
+                    )}
+                  </Text>
+
+                  <Text
+                    style={
+                      styles.quoteMeta
+                    }
+                  >
+                    {
+                      quote.serviceDateCount
+                    }{' '}
+                    care dates
+                  </Text>
+                </View>
+              )}
+            </>
+          ) : null}
+
+          {inline ||
+          error ? (
+            <CareWorkspaceNotice
+              title="Check this detail"
+              message={
+                error ||
+                inline
+              }
+            />
+          ) : null}
+        </View>
+      </ScrollView>
 
       <View
-        style={
-          styles.activityText
-        }
+        style={[
+          styles.footer,
+          {
+            backgroundColor:
+              theme.colors
+                .surface,
+            borderTopColor:
+              theme.colors
+                .border,
+          },
+        ]}
       >
-        <Text
-          style={[
-            styles.choiceLabel,
-            {
-              color:
-                props.textColor,
-            },
-          ]}
-        >
-          {props.label}
-        </Text>
-
-        {props.detail ? (
-          <Text
+        {step > 0 ? (
+          <Pressable
+            disabled={
+              busy
+            }
+            onPress={
+              previous
+            }
             style={[
-              styles.choiceDetail,
+              styles.secondary,
               {
-                color:
-                  props.mutedColor,
+                borderColor:
+                  theme.colors
+                    .border,
               },
             ]}
           >
-            {props.detail}
-          </Text>
+            <Text
+              style={[
+                styles.secondaryText,
+                {
+                  color:
+                    theme.colors
+                      .text,
+                },
+              ]}
+            >
+              Back
+            </Text>
+          </Pressable>
         ) : null}
+
+        {step <
+        STEPS.length -
+          1 ? (
+          <Pressable
+            disabled={
+              busy ||
+              workspaceLoading
+            }
+            onPress={
+              next
+            }
+            style={[
+              styles.primary,
+              (busy ||
+                workspaceLoading) &&
+                styles.disabled,
+            ]}
+          >
+            <Text
+              style={
+                styles.primaryText
+              }
+            >
+              Continue
+            </Text>
+          </Pressable>
+        ) : (
+          <Pressable
+            disabled={
+              busy
+            }
+            onPress={() =>
+              void submit()
+            }
+            style={[
+              styles.primary,
+              busy &&
+                styles.disabled,
+            ]}
+          >
+            <Text
+              style={
+                styles.primaryText
+              }
+            >
+              {busy
+                ? 'Submitting…'
+                : 'Submit recurring care'}
+            </Text>
+          </Pressable>
+        )}
       </View>
-    </Pressable>
+
+      <CareTakeCalendarSheet
+        visible={
+          showDate
+        }
+        value={
+          dateFromIso(
+            startDate,
+          )
+        }
+        onClose={() =>
+          setShowDate(
+            false,
+          )
+        }
+        onChange={value => {
+          setStartDate(
+            isoDate(
+              value,
+            ),
+          );
+          setShowDate(
+            false,
+          );
+        }}
+        title="Recurring care starts"
+      />
+
+      <CareTakeTimeSheet
+        visible={
+          showStartTime
+        }
+        value={
+          timeDate(
+            startTime,
+          )
+        }
+        onClose={() =>
+          setShowStartTime(
+            false,
+          )
+        }
+        onChange={value =>
+          setStartTime(
+            hhmm(
+              value,
+            ),
+          )
+        }
+      />
+
+      <CareTakeTimeSheet
+        visible={
+          showEndTime
+        }
+        value={
+          timeDate(
+            endTime,
+          )
+        }
+        onClose={() =>
+          setShowEndTime(
+            false,
+          )
+        }
+        onChange={value =>
+          setEndTime(
+            hhmm(
+              value,
+            ),
+          )
+        }
+      />
+    </View>
   );
 }
 
-function Choice(
-  props: {
-    selected: boolean;
-    label: string;
-    detail?: string;
-    compact?: boolean;
-    onPress: () => void;
-    textColor: string;
-    mutedColor: string;
-    borderColor: string;
-    primaryColor: string;
-    surfaceColor: string;
-  },
-) {
+function Choice({
+  selected,
+  label,
+  detail,
+  onPress,
+  theme,
+}: {
+  selected: boolean;
+  label: string;
+  detail?: string;
+  onPress: () => void;
+  theme: any;
+}) {
   return (
     <Pressable
       onPress={
-        props.onPress
+        onPress
       }
       style={[
         styles.choice,
-        props.compact &&
-          styles.choiceCompact,
         {
-          backgroundColor:
-            props.surfaceColor,
-
           borderColor:
-            props.selected
-              ? props.primaryColor
-              : props.borderColor,
+            selected
+              ? PURPLE
+              : theme.colors
+                  .border,
+          backgroundColor:
+            selected
+              ? PURPLE_SOFT
+              : theme.colors
+                  .background,
         },
       ]}
     >
-      <View
-        style={[
-          styles.radio,
-          {
-            borderColor:
-              props.selected
-                ? props.primaryColor
-                : props.borderColor,
-          },
-        ]}
-      >
-        {props.selected ? (
-          <View
-            style={[
-              styles.radioDot,
-              {
-                backgroundColor:
-                  props.primaryColor,
-              },
-            ]}
-          />
-        ) : null}
-      </View>
-
       <View
         style={{
           flex: 1,
@@ -2030,31 +2705,98 @@ function Choice(
       >
         <Text
           style={[
-            styles.choiceLabel,
+            styles.choiceTitle,
             {
               color:
-                props.textColor,
+                theme.colors
+                  .text,
             },
           ]}
         >
-          {props.label}
+          {label}
         </Text>
 
-        {props.detail ? (
+        {detail ? (
           <Text
             style={[
               styles.choiceDetail,
               {
                 color:
-                  props.mutedColor,
+                  theme.colors
+                    .textSecondary,
               },
             ]}
           >
-            {props.detail}
+            {detail}
           </Text>
         ) : null}
       </View>
+
+      <View
+        style={[
+          styles.radio,
+          {
+            borderColor:
+              selected
+                ? PURPLE
+                : theme.colors
+                    .border,
+          },
+          selected &&
+            styles.radioOn,
+        ]}
+      />
     </Pressable>
+  );
+}
+
+function Review({
+  label,
+  value,
+  theme,
+}: {
+  label: string;
+  value: string;
+  theme: any;
+}) {
+  return (
+    <View
+      style={[
+        styles.review,
+        {
+          borderBottomColor:
+            theme.colors
+              .border,
+        },
+      ]}
+    >
+      <Text
+        style={[
+          styles.reviewLabel,
+          {
+            color:
+              theme.colors
+                .textSecondary,
+          },
+        ]}
+      >
+        {label}
+      </Text>
+
+      <Text
+        style={[
+          styles.reviewValue,
+          {
+            color:
+              theme.colors
+                .text,
+          },
+        ]}
+      >
+        {value ||
+          '—'}
+      </Text>
+    </View>
   );
 }
 
@@ -2064,271 +2806,403 @@ const styles =
       flex: 1,
     },
 
-    loadingScreen: {
+    center: {
       flex: 1,
       alignItems:
         'center',
       justifyContent:
         'center',
-      gap: 12,
+      gap: 10,
     },
 
     header: {
-      minHeight: 64,
+      minHeight: 70,
       paddingHorizontal: 16,
       borderBottomWidth:
         StyleSheet.hairlineWidth,
       flexDirection: 'row',
       alignItems: 'center',
-      justifyContent:
-        'space-between',
     },
 
     back: {
-      width: 42,
-      fontSize: 15,
-      fontWeight: '700',
+      width: 76,
+      color: PURPLE,
+      fontWeight: '600',
+    },
+
+    close: {
+      width: 76,
+      textAlign: 'right',
+      color: PURPLE,
+      fontWeight: '600',
+    },
+
+    headerCenter: {
+      flex: 1,
+      alignItems:
+        'center',
     },
 
     headerTitle: {
-      fontSize: 18,
-      fontWeight: '800',
+      ...careTypography.headline,
+    },
+
+    headerSub: {
+      fontSize: 11,
+      marginTop: 2,
+    },
+
+    progressWrap: {
+      paddingHorizontal: 10,
+      paddingVertical: 9,
+      flexDirection: 'row',
+      gap: 4,
+    },
+
+    progressItem: {
+      flex: 1,
+      alignItems:
+        'center',
+    },
+
+    dot: {
+      width: 8,
+      height: 8,
+      borderRadius: 4,
+      backgroundColor:
+        '#D1D5DB',
+    },
+
+    dotActive: {
+      backgroundColor:
+        PURPLE,
+    },
+
+    progressLabel: {
+      fontSize: 8,
+      marginTop: 4,
+      textAlign:
+        'center',
     },
 
     content: {
       padding: 16,
-      paddingBottom: 48,
+      paddingBottom: 126,
     },
 
-    intro: {
-      fontSize: 14,
-      lineHeight: 21,
-      marginBottom: 16,
-    },
-
-    errorCard: {
+    stepCard: {
       borderWidth: 1,
-      borderRadius: 14,
-      padding: 14,
-      marginBottom: 16,
+      borderRadius: 22,
+      padding: 18,
     },
 
-    section: {
-      marginBottom: 24,
-      gap: 10,
+    stepEyebrow: {
+      ...careTypography.label,
+      letterSpacing: 1,
+      color: PURPLE,
     },
 
-    sectionTitle: {
-      fontSize: 17,
-      fontWeight: '800',
+    title: {
+      ...careTypography.pageTitle,
+      marginTop: 7,
+      marginBottom: 8,
     },
 
-    wrap: {
-      flexDirection: 'row',
-      flexWrap: 'wrap',
-      gap: 8,
+    helper: {
+      fontSize: 14,
+      lineHeight: 20,
+      marginBottom: 12,
+    },
+
+    subhead: {
+      ...careTypography.headline,
+      marginTop: 14,
+      marginBottom: 8,
     },
 
     choice: {
-      width: '100%',
-      minHeight: 54,
-      borderWidth: 1.5,
-      borderRadius: 14,
-      padding: 12,
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 10,
-    },
-
-    choiceCompact: {
-      width: 'auto',
-      minWidth: 90,
-      flexGrow: 1,
-      flexBasis: '45%',
-    },
-
-    activityList: {
-      width: '100%',
-      gap: 8,
-    },
-
-    activityRow: {
-      width: '100%',
-      minHeight: 52,
+      minHeight: 58,
       borderWidth: 1,
-      borderRadius: 12,
-      paddingHorizontal: 12,
-      paddingVertical: 11,
+      borderRadius: 14,
+      padding: 13,
+      marginBottom: 8,
       flexDirection: 'row',
-      alignItems: 'center',
-      gap: 10,
+      alignItems:
+        'center',
+      gap: 12,
     },
 
-    activityText: {
-      flex: 1,
-      minWidth: 0,
+    choiceTitle: {
+      ...careTypography.bodyMedium,
     },
 
-    checkbox: {
-      width: 22,
-      height: 22,
-      borderWidth: 2,
-      borderRadius: 6,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-
-    checkmark: {
-      color: '#FFFFFF',
-      fontSize: 14,
-      fontWeight: '900',
-      lineHeight: 16,
+    choiceDetail: {
+      ...careTypography.caption,
+      marginTop: 3,
     },
 
     radio: {
       width: 20,
       height: 20,
-      borderWidth: 2,
       borderRadius: 10,
-      alignItems: 'center',
-      justifyContent: 'center',
+      borderWidth: 2,
     },
 
-    radioDot: {
-      width: 10,
-      height: 10,
-      borderRadius: 5,
+    radioOn: {
+      backgroundColor:
+        PURPLE,
+      borderWidth: 5,
+      borderColor:
+        '#DDD6FE',
     },
 
-    choiceLabel: {
-      fontSize: 14,
-      fontWeight: '700',
-    },
-
-    choiceDetail: {
-      marginTop: 3,
-      fontSize: 12,
-      lineHeight: 17,
-    },
-
-    input: {
-      minHeight: 48,
+    select: {
+      minHeight: 50,
       borderWidth: 1,
-      borderRadius: 12,
+      borderRadius: 13,
       paddingHorizontal: 13,
-      paddingVertical: 10,
-      fontSize: 15,
+      alignItems:
+        'center',
+      flexDirection: 'row',
+    },
+
+    selectText: {
+      fontSize: 16,
+      fontWeight: '600',
+    },
+
+    label: {
+      fontSize: 12,
+      fontWeight: '600',
+      marginBottom: 5,
     },
 
     timeRow: {
       flexDirection: 'row',
-      gap: 12,
+      gap: 10,
+      marginTop: 12,
     },
 
-    timeField: {
-      flex: 1,
+    dayRow: {
+      flexDirection: 'row',
+      gap: 6,
+      flexWrap: 'wrap',
     },
 
-    fieldLabel: {
-      fontSize: 12,
-      marginBottom: 6,
-      fontWeight: '700',
-    },
-
-    help: {
-      marginTop: 5,
-      fontSize: 12,
-      lineHeight: 18,
-    },
-
-    infoCard: {
+    day: {
+      width: 43,
+      height: 43,
+      borderRadius: 13,
       borderWidth: 1,
-      borderRadius: 14,
-      padding: 14,
+      borderColor:
+        '#D1D5DB',
+      alignItems:
+        'center',
+      justifyContent:
+        'center',
     },
 
-    infoTitle: {
-      fontSize: 15,
-      fontWeight: '800',
+    dayActive: {
+      backgroundColor:
+        PURPLE,
+      borderColor:
+        PURPLE,
     },
 
-    infoBody: {
-      marginTop: 5,
-      fontSize: 13,
-      lineHeight: 19,
+    dayText: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: '#374151',
     },
 
-    notes: {
-      minHeight: 96,
-      textAlignVertical:
-        'top',
+    dayTextActive: {
+      color: '#FFF',
     },
 
-    secondaryButton: {
+    quoteButton: {
       minHeight: 50,
-      borderWidth: 1.5,
       borderRadius: 14,
-      alignItems: 'center',
-      justifyContent: 'center',
-      paddingHorizontal: 16,
-      marginBottom: 12,
+      marginTop: 16,
+      alignItems:
+        'center',
+      justifyContent:
+        'center',
+      backgroundColor:
+        PURPLE_SOFT,
+      borderWidth: 1,
+      borderColor:
+        '#DDD6FE',
     },
 
-    secondaryButtonText: {
-      fontSize: 15,
-      fontWeight: '800',
+    quoteText: {
+      fontWeight: '700',
+      color: PURPLE,
     },
 
     quoteCard: {
-      borderWidth: 1,
-      borderRadius: 16,
-      padding: 16,
-      marginBottom: 16,
-    },
-
-    quoteLabel: {
-      fontSize: 12,
-      fontWeight: '700',
+      marginTop: 12,
+      padding: 14,
+      borderRadius: 14,
+      backgroundColor:
+        '#F5F3FF',
     },
 
     quoteAmount: {
+      ...careTypography.titleLarge,
+      color: PURPLE,
+    },
+
+    quoteMeta: {
       marginTop: 4,
-      fontSize: 25,
-      fontWeight: '900',
-    },
-
-    submitButton: {
-      minHeight: 52,
-      borderRadius: 14,
-      alignItems: 'center',
-      justifyContent: 'center',
-      paddingHorizontal: 16,
-    },
-
-    submitButtonText: {
-      color: '#FFFFFF',
-      fontSize: 15,
-      fontWeight: '800',
-    },
-
-    footerNote: {
-      marginTop: 12,
       fontSize: 12,
-      lineHeight: 18,
-      textAlign: 'center',
+      color: '#6D28D9',
     },
-  
-  actionErrorCard: {
+
+    loadingRow: {
+      flexDirection: 'row',
+      alignItems:
+        'center',
+      gap: 9,
+      marginTop: 8,
+    },
+
+    policyNote: {
+      marginTop: 12,
+      padding: 14,
+      borderRadius: 14,
+      backgroundColor:
+        PURPLE_SOFT,
+    },
+
+    policyTitle: {
+      ...careTypography.headline,
+      color: PURPLE,
+    },
+
+    policyBody: {
+      ...careTypography.caption,
+      color: '#5B21B6',
+      marginTop: 4,
+    },
+
+    review: {
+      paddingVertical: 11,
+      borderBottomWidth:
+        StyleSheet.hairlineWidth,
+    },
+
+    reviewLabel: {
+      fontSize: 11,
+      fontWeight: '600',
+    },
+
+    reviewValue: {
+      fontSize: 15,
+      lineHeight: 21,
+      fontWeight: '700',
+      marginTop: 3,
+    },
+
+    operationalNote: {
+      marginTop: 16,
+      padding: 14,
+      borderRadius: 14,
+      backgroundColor:
+        PURPLE_SOFT,
+    },
+
+    operationalTitle: {
+      fontWeight: '700',
+      color: PURPLE,
+    },
+
+    operationalBody: {
+      ...careTypography.caption,
+      color: '#5B21B6',
+      marginTop: 4,
+    },
+
+    workloadCard: {
+    marginTop: 14,
+    padding: 14,
+    borderRadius: 16,
     borderWidth: 1,
-    borderRadius: 12,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    marginBottom: 12,
+    borderColor: '#DDD6FE',
+    backgroundColor: PURPLE_SOFT,
   },
 
-  actionErrorText: {
-    fontSize: 14,
-    lineHeight: 20,
-    fontWeight: '600',
+  workloadTitle: {
+    ...careTypography.label,
+    color: PURPLE,
   },
-});
+
+  workloadBody: {
+    ...careTypography.body,
+    marginTop: 4,
+    color: '#5B5568',
+  },
+
+  errorBox: {
+      marginTop: 14,
+      padding: 12,
+      borderRadius: 12,
+      backgroundColor:
+        '#FEF2F2',
+    },
+
+    errorText: {
+      color: '#B42318',
+      fontSize: 13,
+      fontWeight: '700',
+    },
+
+    footer: {
+      position: 'absolute',
+      left: 0,
+      right: 0,
+      bottom: 0,
+      padding: 12,
+      paddingBottom: 18,
+      borderTopWidth:
+        StyleSheet.hairlineWidth,
+      flexDirection: 'row',
+      gap: 9,
+    },
+
+    secondary: {
+      minWidth: 92,
+      height: 52,
+      borderWidth: 1,
+      borderRadius: 14,
+      alignItems:
+        'center',
+      justifyContent:
+        'center',
+    },
+
+    secondaryText: {
+      fontWeight: '600',
+    },
+
+    primary: {
+      flex: 1,
+      height: 52,
+      borderRadius: 14,
+      backgroundColor:
+        PURPLE,
+      alignItems:
+        'center',
+      justifyContent:
+        'center',
+    },
+
+    primaryText: {
+      color: '#FFF',
+      fontWeight: '700',
+      fontSize: 15,
+    },
+
+    disabled: {
+      opacity: 0.55,
+    },
+  });

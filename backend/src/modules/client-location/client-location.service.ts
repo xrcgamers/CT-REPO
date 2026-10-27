@@ -1,3 +1,4 @@
+// CARETAKE_PRODUCTION_RUNTIME_HARDENING_V1
 import { BadGatewayException, Injectable, ServiceUnavailableException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { AutocompleteLocationDto, ResolvePlaceDto, ReverseGeocodeDto } from './dto';
@@ -6,9 +7,28 @@ import { AutocompleteLocationDto, ResolvePlaceDto, ReverseGeocodeDto } from './d
 export class ClientLocationService {
   constructor(private readonly config: ConfigService) {}
 
+  private optionalKey() {
+    return (
+      this.config.get<string>(
+        'GOOGLE_MAPS_SERVER_API_KEY',
+      ) ??
+      this.config.get<string>(
+        'GOOGLE_MAPS_API_KEY',
+      ) ??
+      ''
+    ).trim();
+  }
+
   private key() {
-    const value = this.config.get<string>('GOOGLE_MAPS_SERVER_API_KEY');
-    if (!value) throw new ServiceUnavailableException('Google location search is not configured');
+    const value =
+      this.optionalKey();
+
+    if (!value) {
+      throw new ServiceUnavailableException(
+        'Google location search is not configured',
+      );
+    }
+
     return value;
   }
 
@@ -87,26 +107,80 @@ export class ClientLocationService {
     };
   }
 
-  async reverseGeocode(_userId: string, dto: ReverseGeocodeDto) {
-    const body = await this.google(
-      `https://geocode.googleapis.com/v4/geocode/location/${dto.latitude},${dto.longitude}`,
-      {
-        method: 'GET',
-        headers: {
-          'X-Goog-Api-Key': this.key(),
-          'X-Goog-FieldMask': 'results.formattedAddress,results.placeId',
-        },
-      },
-    );
-    const first = body.results?.[0];
-    return {
-      success: true,
+  async reverseGeocode(
+    _userId: string,
+    dto: ReverseGeocodeDto,
+  ) {
+    const fallback = {
+      success: true as const,
       data: {
-        latitude: dto.latitude,
-        longitude: dto.longitude,
-        address: first?.formattedAddress ?? `${dto.latitude.toFixed(5)}, ${dto.longitude.toFixed(5)}`,
-        placeId: first?.placeId ?? null,
+        latitude:
+          dto.latitude,
+        longitude:
+          dto.longitude,
+        address:
+          'Current location',
+        placeId:
+          null as string | null,
       },
     };
+
+    /*
+     * Current-device location must remain usable even when Google
+     * geocoding is not configured or temporarily unavailable.
+     * Search/Place Details still require Google; reverse geocoding is
+     * presentation enrichment only and must not block a booking.
+     */
+    if (!this.optionalKey()) {
+      return fallback;
+    }
+
+    try {
+      const body =
+        await this.google(
+          `https://geocode.googleapis.com/v4/geocode/location/${dto.latitude},${dto.longitude}`,
+          {
+            method: 'GET',
+            headers: {
+              'X-Goog-Api-Key':
+                this.key(),
+              'X-Goog-FieldMask':
+                'results.formattedAddress,results.placeId',
+            },
+          },
+        );
+
+      const first =
+        body.results?.[0];
+
+      return {
+        success: true,
+        data: {
+          latitude:
+            dto.latitude,
+          longitude:
+            dto.longitude,
+          address:
+            first?.formattedAddress ??
+            'Current location',
+          placeId:
+            first?.placeId ??
+            null,
+        },
+      };
+    } catch (
+      error
+    ) {
+      if (
+        error instanceof
+          BadGatewayException ||
+        error instanceof
+          ServiceUnavailableException
+      ) {
+        return fallback;
+      }
+
+      throw error;
+    }
   }
 }

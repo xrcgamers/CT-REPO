@@ -1,3 +1,5 @@
+// CARETAKE_HOME_CARE_QUANTITY_V1
+// CARETAKE_PRICING_BACKBONE_V2_1
 import {
   BadRequestException,
   ForbiddenException,
@@ -41,6 +43,59 @@ export class BookingService {
     private readonly careCircleNotifications:
       CareCircleNotificationService,
 ) {}
+
+  private async validateWorkspaceDuration(
+    serviceType: ServiceType,
+    requestedDurationMinutes: number,
+  ) {
+    const servicePolicy =
+      await this.prisma.pricingServicePolicy.findFirst({
+        where: {
+          serviceType,
+          active: true,
+          pricingPolicy: {
+            status: 'ACTIVE' as any,
+          },
+        },
+        orderBy: {
+          updatedAt: 'desc',
+        },
+      });
+
+    if (!servicePolicy) {
+      throw new BadRequestException({
+        code: 'SERVICE_PRICING_NOT_AVAILABLE',
+        message: 'Current service rules are unavailable. Please refresh and try again.',
+      });
+    }
+
+    const increment =
+      servicePolicy.durationIncrementMinutes;
+
+    if (
+      increment != null &&
+      increment > 0 &&
+      requestedDurationMinutes % increment !== 0
+    ) {
+      throw new BadRequestException({
+        code: 'DURATION_INCREMENT_INVALID',
+        message: `Choose care time in ${increment}-minute increments.`,
+      });
+    }
+
+    const minimum =
+      servicePolicy.minimumDurationMinutes;
+
+    if (
+      minimum != null &&
+      requestedDurationMinutes < minimum
+    ) {
+      throw new BadRequestException({
+        code: 'DURATION_TOO_SHORT',
+        message: `Choose at least ${minimum} minutes for this service.`,
+      });
+    }
+  }
 
   private async validatePreferredCaretaker(
     preferredCaretakerId: string | undefined,
@@ -157,7 +212,14 @@ export class BookingService {
       );
 
     const requestedDurationMinutes =
-      dto.requestedDurationHours * 60;
+      Math.round(
+        dto.requestedDurationHours * 60,
+      );
+
+    await this.validateWorkspaceDuration(
+      dto.serviceType,
+      requestedDurationMinutes,
+    );
 
     const publicCode =
       await this.generateBookingPublicCode();
@@ -183,9 +245,16 @@ export class BookingService {
      * caretaker is alerted.
      */
     const careQuote =
-      await this.pricingService.getHourlyBookingQuote(
-        requestedDurationMinutes,
-      );
+      await this.pricingService.getBookingQuote({
+        serviceType: dto.serviceType,
+        durationMinutes: requestedDurationMinutes,
+        activityNames,
+        recipientCount:
+          dto.careRecipientId ? 1 : 0,
+        bookingMode: dto.bookingMode,
+        requestedStartAt:
+          requestedStartAt.toISOString(),
+      });
 
     const validatedPreferredCaretakerId =
       await this.validatePreferredCaretaker(
@@ -228,6 +297,11 @@ export class BookingService {
 
                 specialInstructions:
                   dto.notes?.trim(),
+
+                carePlanSnapshotJson:
+                  dto.carePlanSnapshot
+                    ? (dto.carePlanSnapshot as any)
+                    : undefined,
 
                 status:
                   BookingStatus.SUBMITTED,
@@ -408,7 +482,16 @@ export class BookingService {
       dto.bookingMode,
       dto.requestedStartAt,
     );
-    const requestedDurationMinutes = dto.requestedDurationHours * 60;
+    const requestedDurationMinutes =
+      Math.round(
+        dto.requestedDurationHours * 60,
+      );
+
+    await this.validateWorkspaceDuration(
+      dto.serviceType,
+      requestedDurationMinutes,
+    );
+
     const validatedActivities =
       await this.activityPolicyService.validateBookingActivities(
         dto.serviceType,
@@ -470,6 +553,10 @@ export class BookingService {
           preferredCaretakerId:
             validatedPreferredCaretakerId,
           specialInstructions: dto.notes?.trim() || null,
+          carePlanSnapshotJson:
+            dto.carePlanSnapshot
+              ? (dto.carePlanSnapshot as any)
+              : null,
           status: BookingStatus.SUBMITTED,
           pricingSnapshotId: null,
           quoteExpiresAt: null,

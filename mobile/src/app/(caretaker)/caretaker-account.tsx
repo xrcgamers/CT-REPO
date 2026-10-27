@@ -1,3 +1,6 @@
+// CARETAKE_PAYMENT_UX_REDESIGN_V1
+// CARETAKE_HOME_EARNINGS_OVERVIEW_V1
+// CARETAKE_CARETAKER_TAB_NAV_FIX_V2
 import { typography as careTypography } from '@/design/typography';
 import { useEffect, useMemo, useState } from 'react';
 import {
@@ -13,6 +16,9 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { router } from 'expo-router';
 
 import { useAuth } from '@/context/auth-context';
+import {
+  CaretakerProfileIdentityCard,
+} from '@/features/caretaker/components/CaretakerProfileIdentityCard';
 import { mobileTheme as theme } from '@/design';
 import { getUserErrorMessage } from '@/lib/user-error';
 
@@ -115,10 +121,30 @@ export default function AccountScreen() {
         contentContainerStyle={styles.screen}
         keyboardShouldPersistTaps="handled"
       >
-        <Text style={styles.title}>Account</Text>
+
+        <CaretakerProfileIdentityCard
+          firstName={
+            session?.user?.firstName
+          }
+          lastName={
+            session?.user?.lastName
+          }
+          profilePhoto={
+            typeof session?.user?.profilePhoto === 'string'
+              ? session.user.profilePhoto
+              : null
+          }
+          publicCode={
+            (session?.user as any)
+              ?.caretakerProfile
+              ?.publicCode
+          }
+        />
+
+        <Text style={styles.title}>Profile</Text>
 
         <Text style={styles.subtitle}>
-          Manage your profile, work access and account.
+          Your CareTake account, work and payment settings.
         </Text>
 
         <View style={styles.profile}>
@@ -217,27 +243,43 @@ export default function AccountScreen() {
           </Pressable>
         </View>
 
-        <Text style={styles.sectionTitle}>Work</Text>
+        <Text style={styles.sectionTitle}>Work & money</Text>
         <View style={styles.list}>
           <Row
             label="Activity"
             description="Upcoming and completed care assignments"
-            onPress={() => router.push('/(caretaker)/schedule')}
+            onPress={() =>
+              router.replace(
+                '/(caretaker)/schedule',
+              )
+            }
           />
           <Row
             label="Care"
             description="Care requests and active care"
-            onPress={() => router.push('/(caretaker)/caretake')}
+            onPress={() =>
+              router.replace(
+                '/(caretaker)/caretake',
+              )
+            }
+          />
+          <Row
+            label="Earnings & payments"
+            description="Earnings, CareTake fees and contract payouts"
+            onPress={() =>
+              router.push(
+                '/(caretaker)/earnings',
+              )
+            }
             last
           />
         </View>
 
-        <Text style={styles.sectionTitle}>Account access</Text>
+        <Text style={styles.sectionTitle}>Support</Text>
         <View style={styles.accountNote}>
           <Text style={styles.accountNoteTitle}>Caretaker account</Text>
           <Text style={styles.accountNoteBody}>
-            Your approved services and qualifications are managed by CareTake.
-            Contact CareTake support when those work details or account access need to change.
+            CareTake manages approved services and qualifications. Contact support if your work access or approved care services need to change.
           </Text>
         </View>
 
@@ -336,12 +378,12 @@ const styles = StyleSheet.create({
     color: theme.colors.textSecondary,
   },
   profile: {
-    marginTop: 22,
+    marginTop: 18,
     alignItems: 'center',
-    paddingVertical: 25,
+    paddingVertical: 22,
     paddingHorizontal: 18,
-    borderRadius: 22,
-    backgroundColor: theme.colors.surface,
+    borderRadius: 24,
+    backgroundColor: theme.colors.background,
     borderWidth: 1,
     borderColor: theme.colors.border,
   },
@@ -385,8 +427,8 @@ const styles = StyleSheet.create({
   formCard: {
     marginTop: 18,
     padding: 18,
-    borderRadius: 20,
-    backgroundColor: theme.colors.surface,
+    borderRadius: 22,
+    backgroundColor: theme.colors.background,
     borderWidth: 1,
     borderColor: theme.colors.border,
   },

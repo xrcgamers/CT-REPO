@@ -1,50 +1,52 @@
+﻿
 import {
-  Modal,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
-import {
-  useMemo,
+  useEffect,
   useState,
 } from 'react';
 
 import {
-  mobileTheme as theme,
-} from '@/design';
+  Modal,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 
-const WEEK = [
-  'S',
-  'M',
-  'T',
-  'W',
-  'T',
-  'F',
-  'S',
-];
+import Animated, {
+  Easing,
+  ReduceMotion,
+  useAnimatedStyle,
+  useSharedValue,
+  withTiming,
+} from 'react-native-reanimated';
 
-function startOfDay(
-  date: Date,
-) {
-  const next =
-    new Date(date);
-  next.setHours(0, 0, 0, 0);
-  return next;
-}
+import {
+  useAccessibility,
+} from '@/context/accessibility-context';
 
-function sameDay(
-  a: Date,
-  b: Date,
-) {
-  return (
-    a.getFullYear() ===
-      b.getFullYear() &&
-    a.getMonth() ===
-      b.getMonth() &&
-    a.getDate() ===
-      b.getDate()
+import {
+  useCaretakeTheme,
+} from '@/hooks/use-caretake-theme';
+
+import {
+  createUgandaInstant,
+  kampalaDateKey,
+  kampalaTimeKey,
+} from '@/features/contracts/schedule/calendar-utils';
+
+import {
+  AdvancedCareCalendar,
+  type CalendarMarker,
+} from './AdvancedCareCalendar';
+
+function defaultMaximumDate() {
+  return new Date(
+    Date.now() +
+      90 *
+        24 *
+        60 *
+        60 *
+        1000,
   );
 }
 
@@ -54,14 +56,9 @@ export function CareTakeCalendarSheet({
   onClose,
   onChange,
   minimumDate = new Date(),
-  maximumDate = new Date(
-    Date.now() +
-      90 *
-        24 *
-        60 *
-        60 *
-        1000,
-  ),
+  maximumDate = undefined,
+  markers = [],
+  title = 'Choose date',
 }: {
   visible: boolean;
   value: Date;
@@ -70,280 +67,363 @@ export function CareTakeCalendarSheet({
     value: Date,
   ) => void;
   minimumDate?: Date;
-  maximumDate?: Date;
+  maximumDate?: Date | null;
+  markers?: CalendarMarker[];
+  title?: string;
 }) {
-  const [month, setMonth] =
+  const theme =
+    useCaretakeTheme();
+
+  const {
+    preferences,
+  } =
+    useAccessibility();
+
+  const [
+    selected,
+    setSelected,
+  ] =
     useState(
-      new Date(
-        value.getFullYear(),
-        value.getMonth(),
-        1,
+      kampalaDateKey(
+        value,
       ),
     );
 
-  const days =
-    useMemo(() => {
-      const first =
-        new Date(
-          month.getFullYear(),
-          month.getMonth(),
+  const backdrop =
+    useSharedValue(
+      0,
+    );
+
+  const translateY =
+    useSharedValue(
+      56,
+    );
+
+  const reduceMotion =
+    preferences.reduceMotion;
+
+  const motion =
+    reduceMotion
+      ? ReduceMotion.Always
+      : ReduceMotion.Never;
+
+  useEffect(
+    () => {
+      if (!visible) {
+        return;
+      }
+
+      setSelected(
+        kampalaDateKey(
+          value,
+        ),
+      );
+
+      backdrop.value =
+        withTiming(
           1,
+          {
+            duration:
+              180,
+            reduceMotion:
+              motion,
+          },
         );
 
-      const count =
-        new Date(
-          month.getFullYear(),
-          month.getMonth() + 1,
+      translateY.value =
+        withTiming(
           0,
-        ).getDate();
-
-      const cells:
-        Array<
-          Date | null
-        > = [];
-
-      for (
-        let i = 0;
-        i < first.getDay();
-        i += 1
-      ) {
-        cells.push(null);
-      }
-
-      for (
-        let day = 1;
-        day <= count;
-        day += 1
-      ) {
-        cells.push(
-          new Date(
-            month.getFullYear(),
-            month.getMonth(),
-            day,
-          ),
+          {
+            duration:
+              230,
+            easing:
+              Easing.out(
+                Easing.cubic,
+              ),
+            reduceMotion:
+              motion,
+          },
         );
-      }
+    },
+    [
+      backdrop,
+      motion,
+      translateY,
+      value,
+      visible,
+    ],
+  );
 
-      while (
-        cells.length % 7 !==
-        0
-      ) {
-        cells.push(null);
-      }
+  const backdropStyle =
+    useAnimatedStyle(
+      () => ({
+        opacity:
+          backdrop.value,
+      }),
+    );
 
-      return cells;
-    }, [month]);
+  const sheetStyle =
+    useAnimatedStyle(
+      () => ({
+        transform: [
+          {
+            translateY:
+              translateY.value,
+          },
+        ],
+      }),
+    );
 
-  const min =
-    startOfDay(
-      minimumDate,
-    ).getTime();
+  function close() {
+    backdrop.value =
+      withTiming(
+        0,
+        {
+          duration:
+            140,
+          reduceMotion:
+            motion,
+        },
+      );
 
-  const max =
-    startOfDay(
-      maximumDate,
-    ).getTime();
+    translateY.value =
+      withTiming(
+        56,
+        {
+          duration:
+            170,
+          reduceMotion:
+            motion,
+        },
+        finished => {
+          if (
+            finished
+          ) {
+            /*
+             * Modal owner controls visibility.
+             */
+          }
+        },
+      );
+
+    setTimeout(
+      onClose,
+      reduceMotion
+        ? 0
+        : 175,
+    );
+  }
+
+  const effectiveMaximum =
+    maximumDate === null
+      ? undefined
+      : maximumDate ??
+        defaultMaximumDate();
 
   return (
     <Modal
-      visible={visible}
+      visible={
+        visible
+      }
       transparent
-      animationType="slide"
+      animationType="none"
       onRequestClose={
-        onClose
+        close
       }
     >
-      <Pressable
-        style={styles.backdrop}
-        onPress={onClose}
-      />
+      <View
+        style={
+          styles.root
+        }
+      >
+        <Animated.View
+          pointerEvents="none"
+          style={[
+            styles.backdrop,
+            backdropStyle,
+          ]}
+        />
 
-      <View style={styles.sheet}>
-        <View style={styles.handle} />
+        <Pressable
+          style={
+            StyleSheet.absoluteFill
+          }
+          onPress={
+            close
+          }
+        />
 
-        <View
-          style={styles.header}
+        <Animated.View
+          style={[
+            styles.sheet,
+            {
+              backgroundColor:
+                theme.colors
+                  .surface,
+
+              borderColor:
+                theme.colors
+                  .border,
+            },
+            sheetStyle,
+          ]}
         >
-          <View>
-            <Text
+          <View
+            style={[
+              styles.handle,
+              {
+                backgroundColor:
+                  theme.colors
+                    .border,
+              },
+            ]}
+          />
+
+          <View
+            style={
+              styles.header
+            }
+          >
+            <View
               style={
-                styles.eyebrow
+                styles.headerCopy
               }
             >
-              CHOOSE DATE
-            </Text>
+              <Text
+                style={[
+                  styles.eyebrow,
+                  {
+                    color:
+                      theme.colors
+                        .primary,
+                  },
+                ]}
+              >
+                CARETAKE CALENDAR
+              </Text>
 
-            <Text
-              style={styles.title}
-            >
-              {month.toLocaleDateString(
-                undefined,
+              <Text
+                style={[
+                  styles.title,
+                  {
+                    color:
+                      theme.colors
+                        .text,
+                  },
+                ]}
+              >
+                {title}
+              </Text>
+            </View>
+
+            <Pressable
+              onPress={
+                close
+              }
+              style={[
+                styles.close,
                 {
-                  month: 'long',
-                  year: 'numeric',
+                  backgroundColor:
+                    theme.colors
+                      .surfaceMuted,
                 },
-              )}
-            </Text>
+              ]}
+            >
+              <Text
+                style={[
+                  styles.closeText,
+                  {
+                    color:
+                      theme.colors
+                        .textSecondary,
+                  },
+                ]}
+              >
+                Ã—
+              </Text>
+            </Pressable>
           </View>
 
-          <Pressable
-            onPress={onClose}
-            style={styles.done}
-          >
-            <Text
-              style={
-                styles.doneText
-              }
-            >
-              Done
-            </Text>
-          </Pressable>
-        </View>
-
-        <View style={styles.monthNav}>
-          <Pressable
-            onPress={() =>
-              setMonth(
-                current =>
-                  new Date(
-                    current.getFullYear(),
-                    current.getMonth() -
-                      1,
-                    1,
-                  ),
+          <AdvancedCareCalendar
+            value={
+              selected
+            }
+            minimumDate={
+              kampalaDateKey(
+                minimumDate,
               )
             }
-            style={styles.navButton}
-          >
-            <Text
-              style={styles.navText}
-            >
-              ‹
-            </Text>
-          </Pressable>
-
-          <Pressable
-            onPress={() =>
-              setMonth(
-                current =>
-                  new Date(
-                    current.getFullYear(),
-                    current.getMonth() +
-                      1,
-                    1,
-                  ),
-              )
+            maximumDate={
+              effectiveMaximum
+                ? kampalaDateKey(
+                    effectiveMaximum,
+                  )
+                : undefined
             }
-            style={styles.navButton}
-          >
-            <Text
-              style={styles.navText}
-            >
-              ›
-            </Text>
-          </Pressable>
-        </View>
+            markers={
+              markers
+            }
+            onChange={
+              key => {
+                setSelected(
+                  key,
+                );
 
-        <View style={styles.week}>
-          {WEEK.map(
-            (item, index) => (
-              <Text
-                key={`${item}-${index}`}
-                style={
-                  styles.weekday
-                }
-              >
-                {item}
-              </Text>
-            ),
-          )}
-        </View>
+                const next =
+                  createUgandaInstant(
+                    key,
+                    kampalaTimeKey(
+                      value,
+                    ),
+                  );
 
-        <ScrollView
-          contentContainerStyle={
-            styles.grid
-          }
-        >
-          {days.map(
-            (date, index) => {
-              if (!date) {
-                return (
-                  <View
-                    key={`empty-${index}`}
-                    style={
-                      styles.cell
-                    }
-                  />
+                onChange(
+                  next,
                 );
               }
+            }
+          />
 
-              const time =
-                startOfDay(
-                  date,
-                ).getTime();
+          <Text
+            style={[
+              styles.hint,
+              {
+                color:
+                  theme.colors
+                    .textSecondary,
+              },
+            ]}
+          >
+            Swipe the calendar left or right to move between months.
+          </Text>
 
-              const disabled =
-                time < min ||
-                time > max;
-
-              const selected =
-                sameDay(
-                  date,
-                  value,
-                );
-
-              return (
-                <View
-                  key={
-                    date.toISOString()
-                  }
-                  style={
-                    styles.cell
-                  }
-                >
-                  <Pressable
-                    disabled={
-                      disabled
-                    }
-                    onPress={() => {
-                      const next =
-                        new Date(
-                          value,
-                        );
-
-                      next.setFullYear(
-                        date.getFullYear(),
-                        date.getMonth(),
-                        date.getDate(),
-                      );
-
-                      onChange(
-                        next,
-                      );
-                    }}
-                    style={[
-                      styles.day,
-                      selected &&
-                        styles.daySelected,
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.dayText,
-                        disabled &&
-                          styles.dayDisabled,
-                        selected &&
-                          styles.dayTextSelected,
-                      ]}
-                    >
-                      {date.getDate()}
-                    </Text>
-                  </Pressable>
-                </View>
-              );
-            },
-          )}
-        </ScrollView>
+          <Pressable
+            onPress={
+              close
+            }
+            style={[
+              styles.done,
+              {
+                backgroundColor:
+                  theme.colors
+                    .primary,
+              },
+            ]}
+          >
+            <Text
+              style={[
+                styles.doneText,
+                {
+                  color:
+                    theme.colors
+                      .textInverse,
+                },
+              ]}
+            >
+              Use this date
+            </Text>
+          </Pressable>
+        </Animated.View>
       </View>
     </Modal>
   );
@@ -351,171 +431,111 @@ export function CareTakeCalendarSheet({
 
 const styles =
   StyleSheet.create({
+    root: {
+      flex: 1,
+      justifyContent:
+        'flex-end',
+    },
+
     backdrop: {
       ...StyleSheet.absoluteFill,
       backgroundColor:
-        'rgba(21,21,33,0.28)',
+        '#000000',
     },
 
     sheet: {
-      position: 'absolute',
-      left: 0,
-      right: 0,
-      bottom: 0,
-      maxHeight: '78%',
       paddingHorizontal:
-        theme.spacing.lg,
+        18,
+      paddingTop: 10,
       paddingBottom:
-        theme.spacing.xl,
+        28,
       borderTopLeftRadius:
-        theme.radius.xl,
+        30,
       borderTopRightRadius:
-        theme.radius.xl,
-      backgroundColor:
-        theme.colors.surface,
+        30,
+      borderWidth: 1,
+      maxHeight:
+        '94%',
     },
 
     handle: {
-      width: 42,
+      width: 44,
       height: 5,
       borderRadius:
-        theme.radius.pill,
-      backgroundColor:
-        theme.colors.border,
-      alignSelf: 'center',
-      marginTop:
-        theme.spacing.sm,
+        999,
+      alignSelf:
+        'center',
+      marginBottom:
+        17,
     },
 
     header: {
-      marginTop:
-        theme.spacing.md,
-      flexDirection: 'row',
-      justifyContent:
-        'space-between',
-      alignItems: 'center',
+      flexDirection:
+        'row',
+      alignItems:
+        'center',
+      gap: 12,
+      marginBottom:
+        15,
+    },
+
+    headerCopy: {
+      flex: 1,
     },
 
     eyebrow: {
-      ...theme.typography.label,
-      color:
-        theme.colors.primary,
+      fontSize: 11,
+      fontWeight:
+        '800',
+      letterSpacing:
+        1,
     },
 
     title: {
-      ...theme.typography.title,
-      color: theme.colors.text,
       marginTop: 3,
+      fontSize: 23,
+      fontWeight:
+        '800',
+    },
+
+    close: {
+      width: 42,
+      height: 42,
+      borderRadius:
+        21,
+      alignItems:
+        'center',
+      justifyContent:
+        'center',
+    },
+
+    closeText: {
+      fontSize: 26,
+      lineHeight: 29,
+    },
+
+    hint: {
+      marginTop: 10,
+      textAlign:
+        'center',
+      fontSize: 12,
+      lineHeight: 17,
     },
 
     done: {
-      minHeight:
-        theme.touch.minimum,
-      paddingHorizontal:
-        theme.spacing.md,
+      minHeight: 52,
+      marginTop: 14,
+      borderRadius: 17,
+      alignItems:
+        'center',
       justifyContent:
         'center',
-      borderRadius:
-        theme.radius.pill,
-      backgroundColor:
-        theme.colors.primarySoft,
     },
 
     doneText: {
-      ...theme.typography.button,
-      color:
-        theme.colors.primary,
-    },
-
-    monthNav: {
-      flexDirection: 'row',
-      justifyContent:
-        'flex-end',
-      gap:
-        theme.spacing.sm,
-      marginTop:
-        theme.spacing.sm,
-    },
-
-    navButton: {
-      width:
-        theme.touch.minimum,
-      height:
-        theme.touch.minimum,
-      borderRadius:
-        theme.radius.pill,
-      alignItems: 'center',
-      justifyContent:
-        'center',
-      backgroundColor:
-        theme.colors
-          .surfaceMuted,
-    },
-
-    navText: {
-      ...theme.typography.title,
-      color:
-        theme.colors.primary,
-    },
-
-    week: {
-      flexDirection: 'row',
-      marginTop:
-        theme.spacing.md,
-    },
-
-    weekday: {
-      ...theme.typography.caption,
-      width: `${100 / 7}%`,
-      textAlign: 'center',
-      color:
-        theme.colors
-          .textTertiary,
-    },
-
-    grid: {
-      flexDirection: 'row',
-      flexWrap: 'wrap',
-      paddingTop:
-        theme.spacing.xs,
-    },
-
-    cell: {
-      width: `${100 / 7}%`,
-      aspectRatio: 1,
-      alignItems: 'center',
-      justifyContent:
-        'center',
-    },
-
-    day: {
-      width: 40,
-      height: 40,
-      borderRadius: 20,
-      alignItems: 'center',
-      justifyContent:
-        'center',
-    },
-
-    daySelected: {
-      backgroundColor:
-        theme.colors.primary,
-    },
-
-    dayText: {
-      ...theme.typography.bodyMedium,
-      color: theme.colors.text,
-    },
-
-    dayDisabled: {
-      color:
-        theme.colors
-          .textTertiary,
-      opacity: 0.45,
-    },
-
-    dayTextSelected: {
-      color:
-        theme.colors.textInverse,
+      fontSize: 15,
+      fontWeight:
+        '800',
     },
   });
+

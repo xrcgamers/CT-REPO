@@ -23,10 +23,19 @@ const STORAGE_KEY_PREFIX =
 const LEGACY_STORAGE_KEY_PREFIX =
   'caretake.client.booking-draft.v1';
 
+function safeStorageId(
+  value: string,
+) {
+  return value.replace(
+    /[^A-Za-z0-9._-]/g,
+    '_',
+  );
+}
+
 function getStorageKey(
   userId: string,
 ) {
-  return `${STORAGE_KEY_PREFIX}:${userId}`;
+  return `${STORAGE_KEY_PREFIX}.${safeStorageId(userId)}`;
 }
 
 export interface BookingDraft {
@@ -148,7 +157,7 @@ export function BookingDraftProvider({
           );
 
         const legacyStorageKey =
-          `${LEGACY_STORAGE_KEY_PREFIX}:${clientId}`;
+          `${LEGACY_STORAGE_KEY_PREFIX}.${safeStorageId(clientId)}`;
 
         const legacyStored =
           currentStored
@@ -348,7 +357,7 @@ export function BookingDraftProvider({
           );
 
           void removeStoredDraft(
-            `${LEGACY_STORAGE_KEY_PREFIX}:${clientId}`,
+            `${LEGACY_STORAGE_KEY_PREFIX}.${safeStorageId(clientId)}`,
           );
         },
 

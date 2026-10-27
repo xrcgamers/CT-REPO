@@ -15,6 +15,8 @@ export type CaretakerContractActions = {
 export type CaretakerContractSessionActions = {
   canRequestRelief: boolean;
   canOpenActiveCare: boolean;
+  canAcceptTimeChange?: boolean;
+  canDeclineTimeChange?: boolean;
 };
 
 export type CaretakerContractScheduleDay = {
@@ -87,8 +89,18 @@ export type CaretakerContractSession = {
 
 export type CaretakerContractAmendment = {
   id: string;
+  type?: string;
   status: string;
+  reason?: string | null;
   createdAt: string;
+
+  clientAcknowledgedAt?: string | null;
+  caretakerAcknowledgedAt?: string | null;
+
+  effectiveFrom?: string | null;
+  rejectedAt?: string | null;
+  rejectionReason?: string | null;
+
   [key: string]: unknown;
 };
 
@@ -376,6 +388,21 @@ export async function matchContractRelief(
     )}/match-relief`,
     {
       method: 'POST',
+    },
+  );
+}
+
+export async function acknowledgeCaretakerContractAmendment(
+  amendmentId: string,
+) {
+  return authenticatedRequest<
+    ApiEnvelope<unknown>
+  >(
+    `/mobile/contract-amendments/${encodeURIComponent(
+      amendmentId,
+    )}/acknowledge`,
+    {
+      method: 'PATCH',
     },
   );
 }

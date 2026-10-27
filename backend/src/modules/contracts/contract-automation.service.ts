@@ -46,8 +46,6 @@ import {
  * All comparisons in this service are elapsed-time comparisons between
  * absolute instants.
  */
-const CONTRACT_MATERIALIZE_MIN_HOURS_AHEAD = 24;
-
 const CONTRACT_REMINDER_HOURS_AHEAD = 24;
 
 const HOUR_MS =
@@ -588,61 +586,23 @@ export class ContractAutomationService {
       new Date();
 
     /*
-     * Operational materialization window:
+     * Operational recurring-care rule:
      *
-     * earliest = 24 hours before care
-     * latest   = configured upper boundary, normally 48 hours
+     * ContractSession rows may exist well ahead of time so the
+     * recurring contract can be planned and managed. They MUST NOT
+     * become normal Booking/Session operational work until the care
+     * start is within the next 10 hours.
      *
-     * Example:
-     *
-     * scheduledStartAt = Monday 08:00 Uganda / 05:00 UTC
-     *
-     * This occurrence becomes eligible between:
-     *
-     * Saturday 08:00 Uganda / 05:00 UTC  (48h)
-     * Sunday   08:00 Uganda / 05:00 UTC  (24h)
-     *
-     * No timezone conversion belongs here because scheduledStartAt
-     * is already the correct physical instant.
+     * scheduledStartAt is already an absolute UTC instant, therefore
+     * this is a pure elapsed-time comparison and no Uganda offset is
+     * applied here.
      */
-    const lowerBoundary =
-      new Date(
-        now.getTime() +
-          CONTRACT_MATERIALIZE_MIN_HOURS_AHEAD *
-            HOUR_MS,
-      );
-
     const upperBoundary =
       new Date(
         now.getTime() +
           CONTRACT_MATERIALIZE_HOURS_AHEAD *
             HOUR_MS,
       );
-
-    /*
-     * Defensive configuration check.
-     *
-     * If the configured upper boundary is less than the MVP1
-     * 24-hour lower boundary, there can be no valid materialization
-     * window.
-     */
-    if (
-      CONTRACT_MATERIALIZE_HOURS_AHEAD <
-      CONTRACT_MATERIALIZE_MIN_HOURS_AHEAD
-    ) {
-      this.logger.error(
-        `Invalid contract materialization configuration: CONTRACT_MATERIALIZE_HOURS_AHEAD=${CONTRACT_MATERIALIZE_HOURS_AHEAD}`,
-      );
-
-      return {
-        scanned: 0,
-        created: 0,
-        idempotent: 0,
-        failed: 0,
-        skipped:
-          'INVALID_MATERIALIZATION_WINDOW',
-      };
-    }
 
     const rows =
       await this.prisma.contractSession.findMany({
@@ -653,12 +613,13 @@ export class ContractAutomationService {
           },
 
           /*
-           * Materialize only when the occurrence is between
-           * 24h and the configured upper boundary before care.
+           * Only the next 10 hours become normal operational care.
+           * Sessions farther away remain contract schedule records and
+           * therefore do not appear in the normal Upcoming booking flow.
            */
           scheduledStartAt: {
             gte:
-              lowerBoundary,
+              now,
 
             lte:
               upperBoundary,
@@ -796,7 +757,7 @@ export class ContractAutomationService {
 
       window: {
         from:
-          lowerBoundary,
+          now,
 
         to:
           upperBoundary,

@@ -133,6 +133,76 @@ export const caretakerIntakeApi = {
       method: 'POST', body: JSON.stringify({ reason }),
     }),
 
+  getCaretakerProfilePhoto: (caretakerId: string) =>
+    request<any>(
+      `/staff/caretakers/${caretakerId}/profile-photo`,
+    ),
+
+  requestCaretakerProfilePhotoUpload: (
+    caretakerId: string,
+    body: {
+      mimeType: string;
+      fileSize: number;
+      fileName: string;
+    },
+  ) =>
+    request<any>(
+      `/staff/caretakers/${caretakerId}/profile-photo/upload-url`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    ),
+
+  completeCaretakerProfilePhotoUpload: (
+    caretakerId: string,
+    body: {
+      storageKey: string;
+      mimeType: string;
+      fileSize: number;
+      fileName: string;
+    },
+  ) =>
+    request<any>(
+      `/staff/caretakers/${caretakerId}/profile-photo/complete`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    ),
+
+  removeCaretakerProfilePhoto: (caretakerId: string) =>
+    request<any>(
+      `/staff/caretakers/${caretakerId}/profile-photo/remove`,
+      {
+        method: 'POST',
+      },
+    ),
+
+  uploadCaretakerProfilePhotoBlob: async (
+    uploadUrl: string,
+    requiredHeaders: Record<string, string>,
+    file: File,
+  ) => {
+    const response =
+      await fetch(
+        uploadUrl,
+        {
+          method: 'PUT',
+          headers:
+            requiredHeaders,
+          body:
+            file,
+        },
+      );
+
+    if (!response.ok) {
+      throw new Error(
+        'The caretaker photo could not be uploaded to secure storage.',
+      );
+    }
+  },
+
   resendActivation: (caretakerId: string) =>
     request<any>(`/staff/caretakers/${caretakerId}/resend-activation`, { method: 'POST' }),
 
@@ -174,4 +244,102 @@ export const caretakerIntakeApi = {
     anchor.remove();
     URL.revokeObjectURL(url);
   },
+
+  getProfilePhoto: (
+    caretakerId: string,
+  ) =>
+    request<any>(
+      `/staff/caretakers/${encodeURIComponent(
+        caretakerId,
+      )}/profile-photo`,
+    ),
+
+  requestProfilePhotoUpload: (
+    caretakerId: string,
+    body: {
+      mimeType: string;
+      fileSize: number;
+      fileName?: string;
+    },
+  ) =>
+    request<any>(
+      `/staff/caretakers/${encodeURIComponent(
+        caretakerId,
+      )}/profile-photo/upload-url`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    ),
+
+  completeProfilePhotoUpload: (
+    caretakerId: string,
+    body: {
+      mimeType: string;
+      fileSize: number;
+      fileName?: string;
+      storageKey: string;
+    },
+  ) =>
+    request<any>(
+      `/staff/caretakers/${encodeURIComponent(
+        caretakerId,
+      )}/profile-photo/complete`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    ),
+
+  removeProfilePhoto: (
+    caretakerId: string,
+  ) =>
+    request<any>(
+      `/staff/caretakers/${encodeURIComponent(
+        caretakerId,
+      )}/profile-photo/remove`,
+      {
+        method: 'POST',
+      },
+    ),
+
 };
+
+
+export async function uploadCaretakerProfilePhotoFile(
+  uploadUrl: string,
+  file: File,
+  requiredHeaders?: Record<string, string>,
+) {
+  const headers =
+    new Headers(
+      requiredHeaders,
+    );
+
+  if (
+    !headers.has(
+      'Content-Type',
+    )
+  ) {
+    headers.set(
+      'Content-Type',
+      file.type,
+    );
+  }
+
+  const response =
+    await fetch(
+      uploadUrl,
+      {
+        method: 'PUT',
+        headers,
+        body: file,
+      },
+    );
+
+  if (!response.ok) {
+    throw new Error(
+      'Profile photo upload failed before Caretake could save it.',
+    );
+  }
+}

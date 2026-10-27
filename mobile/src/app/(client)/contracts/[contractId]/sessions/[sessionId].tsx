@@ -7,6 +7,7 @@ import {
 import {
   ActivityIndicator,
   Alert,
+  Linking,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -19,6 +20,7 @@ import {
   useFocusEffect,
   useLocalSearchParams,
 } from 'expo-router';
+import { safeBack } from '@/lib/navigation';
 
 import {
   useCaretakeTheme,
@@ -38,6 +40,10 @@ import type {
 import {
   getUserErrorMessage,
 } from '@/lib/user-error';
+
+import {
+  initiateContractOvertimePayment,
+} from '@/lib/finance-api';
 
 import {
   ContractScheduleSheet,
@@ -112,6 +118,26 @@ function formatTime(
     },
   ).format(
     new Date(value),
+  );
+}
+
+function formatMoney(
+  amount: number,
+  currency = 'UGX',
+) {
+  return new Intl.NumberFormat(
+    'en-UG',
+    {
+      style:
+        'currency',
+
+      currency,
+
+      maximumFractionDigits:
+        0,
+    },
+  ).format(
+    amount,
   );
 }
 
@@ -199,6 +225,7 @@ export default function ClientContractSessionDetailScreen() {
       sessionId?:
         | string
         | string[];
+      from?: string | string[];
     }>();
 
   const contractId =
@@ -240,6 +267,36 @@ export default function ClientContractSessionDetailScreen() {
         params.sessionId,
       ],
     );
+
+
+  const navigationFrom =
+    useMemo(() => {
+      const raw =
+        Array.isArray(params.from)
+          ? params.from[0]
+          : params.from;
+
+      return raw ?? '';
+    }, [params.from]);
+
+  function goBackFromSession() {
+    if (navigationFrom === 'contract') {
+      router.replace({
+        pathname:
+          '/(client)/contracts/[contractId]' as any,
+        params: {
+          contractId,
+          from: 'recurring',
+        },
+      } as any);
+
+      return;
+    }
+
+    router.replace(
+      '/(client)/activity' as any,
+    );
+  }
 
   const [
     contract,
@@ -476,6 +533,76 @@ export default function ClientContractSessionDetailScreen() {
     }
   }
 
+  async function payOvertime() {
+    const overtime =
+      careSession
+        ?.overtimeCharge;
+
+    if (
+      !overtime ||
+      busy
+    ) {
+      return;
+    }
+
+    if (
+      overtime.status ===
+      'PAID'
+    ) {
+      return;
+    }
+
+    setBusy(
+      true,
+    );
+
+    setError('');
+
+    try {
+      const response =
+        await initiateContractOvertimePayment(
+          overtime.id,
+        );
+
+      const checkoutUrl =
+        response
+          .data
+          ?.checkoutUrl;
+
+      if (!checkoutUrl) {
+        throw new Error(
+          'The payment checkout could not be opened.',
+        );
+      }
+
+      const supported =
+        await Linking.canOpenURL(
+          checkoutUrl,
+        );
+
+      if (!supported) {
+        throw new Error(
+          'This payment link cannot be opened on this device.',
+        );
+      }
+
+      await Linking.openURL(
+        checkoutUrl,
+      );
+    } catch (err) {
+      setError(
+        getUserErrorMessage(
+          err,
+          'We could not start the overtime payment.',
+        ),
+      );
+    } finally {
+      setBusy(
+        false,
+      );
+    }
+  }
+
   if (
     loading
   ) {
@@ -530,8 +657,8 @@ export default function ClientContractSessionDetailScreen() {
         </Text>
 
         <Pressable
-          onPress={() =>
-            router.back()
+          onPress={
+            goBackFromSession
           }
           style={
             styles.secondaryButton
@@ -614,8 +741,8 @@ export default function ClientContractSessionDetailScreen() {
           }
         >
           <Pressable
-            onPress={() =>
-              router.back()
+            onPress={
+              goBackFromSession
             }
             style={
               styles.back
@@ -1364,11 +1491,269 @@ export default function ClientContractSessionDetailScreen() {
           </View>
         ) : null}
 
+        {/* CONTRACT_OVERTIME_PAYMENT_CARD_V1 */}
+        {careSession.overtimeCharge &&
+        careSession.overtimeCharge.status !==
+          'NOT_REQUIRED' &&
+        careSession.overtimeCharge.status !==
+          'CANCELLED' ? (
+          <View
+            style={
+              styles.overtimeCard
+            }
+          >
+            <View
+              style={
+                styles.overtimeHeader
+              }
+            >
+              <View
+                style={
+                  styles.flex
+                }
+              >
+                <Text
+                  style={
+                    styles.sectionTitle
+                  }
+                >
+                  Extra care time
+                </Text>
+
+                <Text
+                  style={
+                    styles.overtimeDescription
+                  }
+                >
+                  This session continued beyond the included care period.
+                </Text>
+              </View>
+
+              <View
+                style={[
+                  styles.overtimeStatusPill,
+
+                  careSession
+                    .overtimeCharge
+                    .status ===
+                  'PAID'
+                    ? styles.overtimePaidPill
+                    : null,
+                ]}
+              >
+                <Text
+                  style={
+                    careSession
+                      .overtimeCharge
+                      .status ===
+                    'PAID'
+                      ? styles.overtimePaidText
+                      : styles.overtimeStatusText
+                  }
+                >
+                  {careSession
+                    .overtimeCharge
+                    .status ===
+                  'PAID'
+                    ? 'Paid'
+                    : careSession
+                        .overtimeCharge
+                        .status ===
+                      'PENDING_PAYMENT'
+                      ? 'Payment pending'
+                      : 'Payment required'}
+                </Text>
+              </View>
+            </View>
+
+            {careSession
+              .booking
+              ?.session
+              ?.actualWorkedSeconds !=
+            null ? (
+              <Row
+                label="Actual care"
+                value={durationLabel(
+                  careSession.scheduledStartAt,
+                  new Date(
+                    new Date(
+                      careSession
+                        .scheduledStartAt,
+                    ).getTime() +
+                      careSession
+                        .booking
+                        .session
+                        .actualWorkedSeconds *
+                        1000,
+                  ).toISOString(),
+                )}
+              />
+            ) : null}
+
+            <Row
+              label="Extra time"
+              value={
+                careSession
+                  .overtimeCharge
+                  .billableMinutes >=
+                60
+                  ? `${Math.floor(
+                      careSession
+                        .overtimeCharge
+                        .billableMinutes /
+                        60,
+                    )}h ${careSession
+                      .overtimeCharge
+                      .billableMinutes %
+                    60}m`
+                  : `${careSession
+                      .overtimeCharge
+                      .billableMinutes} min`
+              }
+            />
+
+            <Row
+              label="Rate"
+              value={
+                `${formatMoney(
+                  careSession
+                    .overtimeCharge
+                    .overtimeHourlyRate,
+                  careSession
+                    .overtimeCharge
+                    .currency,
+                )}/hour`
+              }
+            />
+
+            <Row
+              label="Amount"
+              value={formatMoney(
+                careSession
+                  .overtimeCharge
+                  .amountDue,
+                careSession
+                  .overtimeCharge
+                  .currency,
+              )}
+            />
+
+            {careSession
+              .overtimeCharge
+              .status ===
+            'PAYMENT_REQUIRED' ? (
+              <>
+                <Text
+                  style={
+                    styles.overtimePaymentHint
+                  }
+                >
+                  Pay CareTake for the additional billable care time.
+                </Text>
+
+                <Pressable
+                  disabled={
+                    busy
+                  }
+                  accessibilityRole="button"
+                  onPress={() =>
+                    void payOvertime()
+                  }
+                  style={[
+                    styles.payOvertimeButton,
+
+                    busy &&
+                      styles.payOvertimeButtonDisabled,
+                  ]}
+                >
+                  {busy ? (
+                    <ActivityIndicator
+                      color={
+                        theme.colors.surface
+                      }
+                    />
+                  ) : (
+                    <Text
+                      style={
+                        styles.payOvertimeText
+                      }
+                    >
+                      Pay overtime
+                    </Text>
+                  )}
+                </Pressable>
+              </>
+            ) : careSession
+                .overtimeCharge
+                .status ===
+              'PENDING_PAYMENT' ? (
+              <View
+                style={
+                  styles.paymentPendingNotice
+                }
+              >
+                <Text
+                  style={
+                    styles.paymentPendingTitle
+                  }
+                >
+                  Payment verification in progress
+                </Text>
+
+                <Text
+                  style={
+                    styles.paymentPendingBody
+                  }
+                >
+                  CareTake will update this session after Flutterwave confirms the payment.
+                </Text>
+              </View>
+            ) : careSession
+                .overtimeCharge
+                .status ===
+              'PAID' ? (
+              <View
+                style={
+                  styles.paymentPaidNotice
+                }
+              >
+                <Text
+                  style={
+                    styles.paymentPaidTitle
+                  }
+                >
+                  Overtime paid
+                </Text>
+
+                <Text
+                  style={
+                    styles.paymentPaidBody
+                  }
+                >
+                  CareTake has received the additional care payment.
+                </Text>
+              </View>
+            ) : null}
+          </View>
+        ) : null}
+
         <Pressable
           onPress={() =>
-            router.push(
-              `/(client)/contracts/${contract.id}` as any,
-            )
+            router.push({
+              pathname:
+                '/(client)/contracts/[contractId]' as any,
+              params: {
+                contractId:
+                  contract.id,
+                from:
+                  'session',
+                sessionId:
+                  careSession.id,
+                sessionFrom:
+                  navigationFrom ||
+                  'activity',
+              },
+            } as any)
           }
           style={
             styles.viewContractButton
@@ -2175,6 +2560,181 @@ function createStyles(
 
       backgroundColor:
         theme.colors.surfaceMuted,
+    },
+
+    overtimeCard: {
+      padding:
+        theme.spacing.lg,
+
+      borderRadius:
+        theme.radius.lg,
+
+      borderWidth:
+        1,
+
+      borderColor:
+        theme.colors.primary,
+
+      backgroundColor:
+        theme.colors.surface,
+    },
+
+    overtimeHeader: {
+      flexDirection:
+        'row',
+
+      alignItems:
+        'flex-start',
+
+      gap:
+        theme.spacing.md,
+    },
+
+    overtimeDescription: {
+      ...theme.typography.body,
+
+      marginTop:
+        2,
+
+      color:
+        theme.colors.textSecondary,
+    },
+
+    overtimeStatusPill: {
+      paddingHorizontal:
+        10,
+
+      paddingVertical:
+        6,
+
+      borderRadius:
+        theme.radius.pill,
+
+      backgroundColor:
+        theme.colors.primarySoft,
+    },
+
+    overtimeStatusText: {
+      ...theme.typography.label,
+
+      color:
+        theme.colors.primary,
+    },
+
+    overtimePaidPill: {
+      backgroundColor:
+        theme.colors.surfaceMuted,
+    },
+
+    overtimePaidText: {
+      ...theme.typography.label,
+
+      color:
+        theme.colors.text,
+    },
+
+    overtimePaymentHint: {
+      ...theme.typography.body,
+
+      marginTop:
+        theme.spacing.lg,
+
+      color:
+        theme.colors.textSecondary,
+    },
+
+    payOvertimeButton: {
+      minHeight:
+        52,
+
+      marginTop:
+        theme.spacing.md,
+
+      borderRadius:
+        theme.radius.lg,
+
+      alignItems:
+        'center',
+
+      justifyContent:
+        'center',
+
+      backgroundColor:
+        theme.colors.primary,
+    },
+
+    payOvertimeButtonDisabled: {
+      opacity:
+        0.55,
+    },
+
+    payOvertimeText: {
+      ...theme.typography.button,
+
+      color:
+        theme.colors.surface,
+    },
+
+    paymentPendingNotice: {
+      marginTop:
+        theme.spacing.lg,
+
+      padding:
+        theme.spacing.md,
+
+      borderRadius:
+        theme.radius.md,
+
+      backgroundColor:
+        theme.colors.primarySoft,
+    },
+
+    paymentPendingTitle: {
+      ...theme.typography.label,
+
+      color:
+        theme.colors.primary,
+    },
+
+    paymentPendingBody: {
+      ...theme.typography.body,
+
+      marginTop:
+        4,
+
+      color:
+        theme.colors.textSecondary,
+    },
+
+    paymentPaidNotice: {
+      marginTop:
+        theme.spacing.lg,
+
+      padding:
+        theme.spacing.md,
+
+      borderRadius:
+        theme.radius.md,
+
+      backgroundColor:
+        theme.colors.surfaceMuted,
+    },
+
+    paymentPaidTitle: {
+      ...theme.typography.label,
+
+      color:
+        theme.colors.text,
+    },
+
+    paymentPaidBody: {
+      ...theme.typography.body,
+
+      marginTop:
+        4,
+
+      color:
+        theme.colors.textSecondary,
     },
 
     viewContractButton: {

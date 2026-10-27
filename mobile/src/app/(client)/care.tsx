@@ -15,6 +15,9 @@ import {
   ServiceBookingScreen,
 } from '@/features/client/booking/ServiceBookingScreen';
 import {
+  ContractAmbientBackground,
+} from '@/components/care/ContractAmbientBackground';
+import {
   useClientBookingDrafts,
 } from '@/features/client/drafts/ClientBookingDrafts';
 import {
@@ -150,6 +153,37 @@ export default function CareScreen() {
         </Text>
       </View>
 
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Open recurring care workspace"
+        onPress={() =>
+          router.push(
+            '/(client)/contracts/workspace' as any,
+          )
+        }
+        style={styles.recurringWorkspaceButton}
+      >
+        <ContractAmbientBackground compact />
+
+        <View style={styles.recurringWorkspaceCopy}>
+          <Text style={styles.recurringWorkspaceEyebrow}>
+            RECURRING CARE
+          </Text>
+
+          <Text style={styles.recurringWorkspaceTitle}>
+            Plan care on a regular schedule
+          </Text>
+
+          <Text style={styles.recurringWorkspaceBody}>
+            Open the dedicated recurring-care workspace.
+          </Text>
+        </View>
+
+        <Text style={styles.recurringWorkspaceArrow}>
+          →
+        </Text>
+      </Pressable>
+
       <View
         style={styles.services}
       >
@@ -243,6 +277,49 @@ function createStyles(theme: ReturnType<typeof useCaretakeTheme>) { return Style
           .textSecondary,
       marginTop:
         theme.spacing.sm,
+    },
+
+    recurringWorkspaceButton: {
+      overflow: 'hidden',
+      minHeight: 82,
+      marginTop: theme.spacing.lg,
+      marginBottom: theme.spacing.lg,
+      paddingHorizontal: theme.spacing.lg,
+      paddingVertical: theme.spacing.md,
+      borderRadius: theme.radius.lg,
+      backgroundColor: '#7C3AED',
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      ...theme.shadow.floating,
+    },
+
+    recurringWorkspaceCopy: {
+      flex: 1,
+      paddingRight: theme.spacing.md,
+    },
+
+    recurringWorkspaceEyebrow: {
+      ...theme.typography.label,
+      color: '#DDD6FE',
+    },
+
+    recurringWorkspaceTitle: {
+      ...theme.typography.sectionTitle,
+      color: theme.colors.textInverse,
+      marginTop: theme.spacing.xxs,
+    },
+
+    recurringWorkspaceBody: {
+      ...theme.typography.secondary,
+      color: theme.colors.textInverse,
+      opacity: 0.88,
+      marginTop: theme.spacing.xxs,
+    },
+
+    recurringWorkspaceArrow: {
+      ...theme.typography.titleLarge,
+      color: theme.colors.textInverse,
     },
 
     services: {

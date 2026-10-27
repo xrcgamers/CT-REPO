@@ -16,7 +16,7 @@ export class ActivateStaffInviteDto {
   code!: string;
 
   @IsString()
-  @MinLength(15)
+  @MinLength(8)
   @MaxLength(128)
   password!: string;
 }

@@ -15,6 +15,7 @@ import {
   router,
   useFocusEffect,
 } from 'expo-router';
+import { safeBack } from '@/lib/navigation';
 
 import {
   listMyComplaints,
@@ -149,7 +150,7 @@ export default function SafetyScreen() {
       }
     >
       <Pressable
-        onPress={() => router.back()}
+        onPress={() => router.replace('/(client)/account' as any)}
         style={styles.backButton}
       >
         <Text style={styles.back}>

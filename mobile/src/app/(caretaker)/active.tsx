@@ -1,3 +1,5 @@
+// CARETAKE_ACTIVE_FLOATING_PANEL_V1
+// CARETAKE_CARETAKER_STALE_SESSION_AFTER_WITHDRAW_V1
 import { typography as careTypography } from '@/design/typography';
 import {
   useCallback,
@@ -9,6 +11,7 @@ import {
   ActivityIndicator,
   Linking,
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -50,6 +53,8 @@ import {
 } from '@/lib/session-api';
 
 import { mobileTheme as theme } from '@/design';
+import { InlineFieldError } from '@/components/form/InlineFieldError';
+import { CareTakeMapPreview } from '@/components/care/CareTakeMapPreview';
 import { getUserErrorMessage } from '@/lib/user-error';
 import { reportSessionIncident } from '@/lib/safety-api';
 import { confirmSessionPhysicalPaymentReceived } from '@/lib/finance-api';
@@ -99,11 +104,27 @@ export default function CareTakerActiveScreen() {
   const [withdrawOpen, setWithdrawOpen] = useState(false);
   const [withdrawReason, setWithdrawReason] = useState('');
 
+  const withdrawReasonError =
+    withdrawReason
+      .trim()
+      .length >=
+    3
+      ? ''
+      : 'Enter at least 3 characters explaining why you need to withdraw.';
+
 
   const [skipActivityId, setSkipActivityId] =
     useState<string | null>(null);
   const [skipReason, setSkipReason] =
     useState('');
+
+  const skipReasonError =
+    skipReason
+      .trim()
+      .length >=
+    3
+      ? ''
+      : 'Enter a short reason before saving.';
   const [reportNotes, setReportNotes] =
     useState('');
   const [incidentDescription, setIncidentDescription] =
@@ -167,6 +188,25 @@ export default function CareTakerActiveScreen() {
                 ),
             );
 
+      if (
+        sessionId &&
+        !current
+      ) {
+        setActiveAssignment(
+          null,
+        );
+
+        setLiveSession(
+          null,
+        );
+
+        router.replace(
+          '/(caretaker)',
+        );
+
+        return;
+      }
+
       sessionId =
         sessionId ??
         current?.booking.session?.id;
@@ -177,6 +217,11 @@ export default function CareTakerActiveScreen() {
 
       if (!sessionId) {
         setLiveSession(null);
+
+        router.replace(
+          '/(caretaker)',
+        );
+
         return;
       }
 
@@ -325,7 +370,10 @@ export default function CareTakerActiveScreen() {
       setWithdrawReason('');
       setLiveSession(null);
       setActiveAssignment(null);
-      await load();
+
+      router.replace(
+        '/(caretaker)',
+      );
     } catch (e: unknown) {
       setError(getUserErrorMessage(
         e,
@@ -575,29 +623,21 @@ export default function CareTakerActiveScreen() {
 
   if (!liveSession) {
     return (
-      <SafeAreaView style={styles.safe}>
-        <View style={styles.screen}>
-          <Text style={styles.title}>
-            Active Session
-          </Text>
-
-          <View style={styles.center}>
-            <View style={styles.circle}>
-              <Text style={styles.dot}>
-                •
-              </Text>
-            </View>
-
-            <Text style={styles.emptyTitle}>
-              No active assignment
-            </Text>
-
-            <Text style={styles.emptyBody}>
-              Your confirmed assignment
-              will appear here when it is
-              ready to begin.
-            </Text>
-          </View>
+      <SafeAreaView
+        style={
+          styles.overlaySafe
+        }
+      >
+        <View
+          style={
+            styles.redirecting
+          }
+        >
+          <ActivityIndicator
+            color={
+              theme.colors.primary
+            }
+          />
         </View>
       </SafeAreaView>
     );
@@ -609,7 +649,21 @@ export default function CareTakerActiveScreen() {
     liveSession.booking
       .serviceLocation;
   return (
-    <SafeAreaView style={styles.safe}>
+    <SafeAreaView
+      style={
+        styles.overlaySafe
+      }
+    >
+      <View
+        style={
+          styles.overlayBackdrop
+        }
+      >
+        <View
+          style={
+            styles.floatingPanel
+          }
+        >
       <ScrollView
         contentContainerStyle={
           styles.scroll
@@ -619,10 +673,14 @@ export default function CareTakerActiveScreen() {
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Back to Care"
-            onPress={() => router.replace('/(caretaker)/caretake')}
+            onPress={() =>
+              router.replace(
+                '/(caretaker)',
+              )
+            }
             style={styles.backButton}
           >
-            <Text style={styles.backButtonText}>‹ Care</Text>
+            <Text style={styles.backButtonText}>Close</Text>
           </Pressable>
           <View style={styles.activeHeaderCopy}>
             <Text style={styles.title}>Active Care</Text>
@@ -676,31 +734,16 @@ export default function CareTakerActiveScreen() {
         {['UPCOMING', 'CT_EN_ROUTE'].includes(liveSession.status) ? (
           <>
           <View style={styles.mapCard}>
-            <View style={styles.mapPreview}>
-              <View style={styles.destinationPin}>
-                <Text
-                  style={
-                    styles.destinationPinText
-                  }
-                >
-                  ●
-                </Text>
-              </View>
-  
-              <Text style={styles.mapTitle}>
-                Service location
-              </Text>
-  
-              <Text style={styles.mapAddress}>
-                {location.label ||
-                  location.addressText}
-              </Text>
-  
-              <Text style={styles.mapPrivacy}>
-                This is the confirmed care location for this assignment.
-              </Text>
-            </View>
-  
+            <CareTakeMapPreview
+              coordinate={{
+                latitude: Number(location.latitude),
+                longitude: Number(location.longitude),
+              }}
+              label={location.label || 'Service location'}
+              address={location.addressText}
+              height={260}
+            />
+
             <Pressable
               onPress={() =>
                 void openDirections()
@@ -1093,7 +1136,27 @@ export default function CareTakerActiveScreen() {
                   multiline
                   style={styles.reportInput}
                 />
-                <Pressable disabled={busy} onPress={() => void skipActivity()} style={styles.secondaryAction}>
+
+                <InlineFieldError
+                  message={
+                    skipReason
+                      ? skipReasonError
+                      : ''
+                  }
+                />
+
+                <Pressable
+                  disabled={
+                    busy ||
+                    !!skipReasonError
+                  }
+                  onPress={() =>
+                    void skipActivity()
+                  }
+                  style={
+                    styles.secondaryAction
+                  }
+                >
                   <Text style={styles.secondaryActionText}>Save Reason</Text>
                 </Pressable>
               </View>
@@ -1218,7 +1281,27 @@ export default function CareTakerActiveScreen() {
                 placeholderTextColor={theme.colors.textSecondary}
                 style={styles.withdrawInput}
               />
-              <Pressable disabled={busy} onPress={() => void withdrawFromBooking()} style={styles.withdrawDanger}>
+
+              <InlineFieldError
+                message={
+                  withdrawReason
+                    ? withdrawReasonError
+                    : ''
+                }
+              />
+
+              <Pressable
+                disabled={
+                  busy ||
+                  !!withdrawReasonError
+                }
+                onPress={() =>
+                  void withdrawFromBooking()
+                }
+                style={
+                  styles.withdrawDanger
+                }
+              >
                 <Text style={styles.withdrawDangerText}>{busy ? 'Withdrawing…' : 'Confirm Withdrawal'}</Text>
               </Pressable>
               <Pressable disabled={busy} onPress={() => setWithdrawOpen(false)} style={styles.secondary}>
@@ -1228,6 +1311,8 @@ export default function CareTakerActiveScreen() {
           </View>
         </Modal>
       </ScrollView>
+        </View>
+      </View>
     </SafeAreaView>
   );
 }
@@ -1408,6 +1493,57 @@ function bookedTimeRemaining(scheduledEndAt: string) {
 }
 
 const styles = StyleSheet.create({
+  overlaySafe: {
+    flex: 1,
+    backgroundColor:
+      'rgba(29, 24, 48, 0.12)',
+  },
+
+  overlayBackdrop: {
+    flex: 1,
+    paddingHorizontal: 12,
+    paddingTop: 12,
+    paddingBottom: 18,
+    justifyContent: 'flex-end',
+  },
+
+  floatingPanel: {
+    width: '100%',
+    maxWidth: 720,
+    maxHeight: '94%',
+    alignSelf: 'center',
+    overflow: 'hidden',
+    borderRadius: 28,
+    backgroundColor:
+      theme.colors.background,
+    borderWidth: 1,
+    borderColor:
+      theme.colors.border,
+    ...Platform.select({
+      web: {
+        boxShadow:
+          '0 20px 60px rgba(45, 36, 84, 0.24)',
+      },
+      default: {
+        shadowColor:
+          theme.colors.shadow,
+        shadowOpacity: 0.24,
+        shadowRadius: 28,
+        shadowOffset: {
+          width: 0,
+          height: 14,
+        },
+        elevation: 16,
+      },
+    }),
+  },
+
+  redirecting: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+
   secondary: { minHeight: 48, borderRadius: 14, borderWidth: 1, borderColor: theme.colors.border, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 16 },
   secondaryText: {...careTypography.button, color: theme.colors.text},
   safe: {

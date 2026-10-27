@@ -19,6 +19,7 @@ import {
   useFocusEffect,
   useRouter,
 } from 'expo-router';
+import { safeBack } from '@/lib/navigation';
 
 import {
   listCaretakerContracts,
@@ -407,7 +408,7 @@ export default function CaretakerContractsScreen() {
           accessibilityLabel="Go back"
           onPress={() => {
             if (router.canGoBack()) {
-              router.back();
+              safeBack('/(caretaker)/caretake');
               return;
             }
 

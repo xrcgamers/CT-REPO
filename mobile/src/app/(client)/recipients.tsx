@@ -1,130 +1,576 @@
-import { useCaretakeTheme } from '@/hooks/use-caretake-theme';
-import React, { useCallback, useEffect, useState } from 'react';
-import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { router } from 'expo-router';
+import React, { useCallback, useState } from 'react';
+import {
+  ActivityIndicator,
+  Modal,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import { router, useFocusEffect } from 'expo-router';
+
+import { useAuth } from '@/context/auth-context';
+import { mobileTheme as theme } from '@/design';
 import {
   createCareRecipient,
   deleteCareRecipient,
   listCareRecipients,
   updateCareRecipient,
 } from '@/lib/booking-api';
-import { useAuth } from '@/context/auth-context';
-import type { CareRecipient } from '@/types/booking';
+import { getUserErrorMessage } from '@/lib/user-error';
+import type {
+  CareRecipient,
+  CreateCareRecipientPayload,
+} from '@/types/booking';
 
 type Form = {
-  firstName:string; lastName:string; dateOfBirth:string; relationship:string;
-  medicalNotes:string; allergies:string; emergencyInstructions:string; specialNeeds:string;
+  firstName: string;
+  lastName: string;
+  dateOfBirth: string;
+  relationship: string;
+  medicalNotes: string;
+  allergies: string;
+  emergencyInstructions: string;
+  specialNeeds: string;
 };
-const empty:Form={firstName:'',lastName:'',dateOfBirth:'',relationship:'',medicalNotes:'',allergies:'',emergencyInstructions:'',specialNeeds:''};
 
-export default function RecipientsScreen(){
-  const theme = useCaretakeTheme();
-  const styles = createStyles(theme);
+const empty: Form = {
+  firstName: '',
+  lastName: '',
+  dateOfBirth: '',
+  relationship: '',
+  medicalNotes: '',
+  allergies: '',
+  emergencyInstructions: '',
+  specialNeeds: '',
+};
+
+const optional = (value: string) => value.trim() || undefined;
+
+export default function RecipientsScreen() {
   const { session } = useAuth();
-  const accessToken = session?.accessToken ?? '';
-  const [items,setItems]=useState<CareRecipient[]>([]);
-  const [editing,setEditing]=useState<CareRecipient|null>(null);
-  const [form,setForm]=useState<Form>(empty);
-  const [loading,setLoading]=useState(true);
-  const [saving,setSaving]=useState(false);
-  const [error,setError]=useState('');
+  const token = session?.accessToken ?? '';
 
-  const load=useCallback(async()=>{
-    setLoading(true); setError('');
-    try{ const r=await listCareRecipients(accessToken); setItems(r.data??[]); }
-    catch(e){ setError(e instanceof Error?e.message:'We could not load your care recipients.'); }
-    finally{ setLoading(false); }
-  },[]);
-  useEffect(()=>{void load();},[load]);
+  const [items, setItems] = useState<CareRecipient[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [savingAdd, setSavingAdd] = useState(false);
+  const [error, setError] = useState('');
 
-  function beginAdd(){setEditing(null);setForm(empty);setError('');}
-  function beginEdit(r:CareRecipient){
-    setEditing(r);
-    setForm({
-      firstName:r.firstName??'',lastName:r.lastName??'',dateOfBirth:r.dateOfBirth??'',
-      relationship:r.relationship??'',medicalNotes:r.medicalNotes??'',allergies:r.allergies??'',
-      emergencyInstructions:r.emergencyInstructions??'',specialNeeds:r.specialNeeds??''
-    });
+  const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [edit, setEdit] = useState<Form>(empty);
+  const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
+  const [addOpen, setAddOpen] = useState(false);
+  const [add, setAdd] = useState<Form>(empty);
+
+  const load = useCallback(async () => {
+    if (!token) return;
+    setLoading(true);
     setError('');
-  }
-  const val=(s:string)=>s.trim()||undefined;
-  async function save(){
-    if(saving)return;
-    if(form.firstName.trim().length<2){setError('First name must be at least 2 characters.');return;}
-    setSaving(true);setError('');
-    const payload={
-      firstName:form.firstName.trim(),lastName:val(form.lastName),dateOfBirth:val(form.dateOfBirth),
-      relationship:val(form.relationship),medicalNotes:val(form.medicalNotes),allergies:val(form.allergies),
-      emergencyInstructions:val(form.emergencyInstructions),specialNeeds:val(form.specialNeeds),isActive:true
-    };
-    try{
-      if(editing) await updateCareRecipient(accessToken,editing.id,payload);
-      else await createCareRecipient(accessToken,payload);
-      setEditing(null);setForm(empty);await load();
-    }catch(e){setError(e instanceof Error?e.message:'We could not save this care recipient.');}
-    finally{setSaving(false);}
-  }
-  function remove(r:CareRecipient){
-    Alert.alert('Remove care recipient',`Remove ${r.firstName}? Existing care history is not changed.`,[
-      {text:'Cancel',style:'cancel'},
-      {text:'Remove',style:'destructive',onPress:()=>void (async()=>{
-        try{await deleteCareRecipient(accessToken,r.id);if(editing?.id===r.id){setEditing(null);setForm(empty);}await load();}
-        catch(e){setError(e instanceof Error?e.message:'We could not remove this care recipient.');}
-      })()}
-    ]);
-  }
-  const field=(key:keyof Form,label:string,multiline=false,placeholder?:string)=>(
-    <View style={styles.field}><Text style={styles.label}>{label}</Text>
-      <TextInput value={form[key]} onChangeText={v=>setForm(p=>({...p,[key]:v}))}
-        style={[styles.input,multiline&&styles.multiline]} multiline={multiline}
-        placeholder={placeholder} placeholderTextColor={theme.colors.textSecondary} maxLength={key==='allergies'?1000:key==='relationship'?100:key==='firstName'||key==='lastName'?100:2000}/>
-    </View>
+
+    try {
+      const response = await listCareRecipients(token);
+      setItems(response.data ?? []);
+    } catch (e: unknown) {
+      setError(
+        getUserErrorMessage(e, 'We could not load the people you care for.'),
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, [token]);
+
+  useFocusEffect(
+    useCallback(() => {
+      void load();
+    }, [load]),
   );
 
-  return <ScrollView contentContainerStyle={styles.page}>
-    <View style={styles.header}><View><Text style={styles.eyebrow}>PEOPLE</Text><Text style={styles.title}>Care recipients</Text>
-      <Text style={styles.copy}>Manage the people you book care for.</Text></View>
-      <Pressable style={styles.secondary} onPress={()=>router.replace('/(client)/account' as any)}><Text style={styles.secondaryText}>Back to Account</Text></Pressable>
-    </View>
+  function fromRecipient(recipient: CareRecipient): Form {
+    return {
+      firstName: recipient.firstName ?? '',
+      lastName: recipient.lastName ?? '',
+      dateOfBirth: recipient.dateOfBirth
+        ? String(recipient.dateOfBirth).slice(0, 10)
+        : '',
+      relationship: recipient.relationship ?? '',
+      medicalNotes: recipient.medicalNotes ?? '',
+      allergies: recipient.allergies ?? '',
+      emergencyInstructions: recipient.emergencyInstructions ?? '',
+      specialNeeds: recipient.specialNeeds ?? '',
+    };
+  }
 
-    <View style={styles.card}>
-      <Text style={styles.sectionTitle}>{editing?'Edit care recipient':'Add care recipient'}</Text>
-      {field('firstName','First name')}
-      {field('lastName','Last name')}
-      {field('dateOfBirth','Date of birth',false,'YYYY-MM-DD')}
-      {field('relationship','Relationship',false,'e.g. Mother, Son, Self')}
-      {field('medicalNotes','Medical notes',true)}
-      {field('allergies','Allergies',true)}
-      {field('specialNeeds','Special needs',true)}
-      {field('emergencyInstructions','Emergency instructions',true)}
-      {!!error&&<Text style={styles.error}>{error}</Text>}
-      <View style={styles.row}>
-        <Pressable style={styles.primary} disabled={saving} onPress={()=>void save()}><Text style={styles.primaryText}>{saving?'Saving…':editing?'Save changes':'Add recipient'}</Text></Pressable>
-        {editing&&<Pressable style={styles.secondary} onPress={beginAdd}><Text style={styles.secondaryText}>Cancel edit</Text></Pressable>}
-      </View>
-    </View>
+  function openEdit(recipient: CareRecipient) {
+    if (expandedId === recipient.id) {
+      setExpandedId(null);
+      return;
+    }
+    setExpandedId(recipient.id);
+    setConfirmRemoveId(null);
+    setEdit(fromRecipient(recipient));
+  }
 
-    <Text style={styles.sectionTitle}>Your care recipients</Text>
-    {loading?<Text style={styles.copy}>Loading…</Text>:items.length===0?<Text style={styles.copy}>No care recipients yet. Add the first person above.</Text>:
-      items.map(r=><View key={r.id} style={styles.card}>
-        <Text style={styles.name}>{r.firstName}{r.lastName?` ${r.lastName}`:''}</Text>
-        {!!r.relationship&&<Text style={styles.copy}>{r.relationship}</Text>}
-        <View style={styles.row}>
-          <Pressable style={styles.secondary} onPress={()=>beginEdit(r)}><Text style={styles.secondaryText}>Edit</Text></Pressable>
-          <Pressable style={styles.danger} onPress={()=>remove(r)}><Text style={styles.dangerText}>Remove</Text></Pressable>
+  function payload(form: Form): CreateCareRecipientPayload {
+    return {
+      firstName: form.firstName.trim(),
+      lastName: optional(form.lastName),
+      dateOfBirth: optional(form.dateOfBirth),
+      relationship: optional(form.relationship),
+      medicalNotes: optional(form.medicalNotes),
+      allergies: optional(form.allergies),
+      emergencyInstructions: optional(form.emergencyInstructions),
+      specialNeeds: optional(form.specialNeeds),
+      isActive: true,
+    } as CreateCareRecipientPayload;
+  }
+
+  async function saveNew() {
+    if (!token || savingAdd) return;
+    if (add.firstName.trim().length < 2) {
+      setError("Please enter the person's first name.");
+      return;
+    }
+
+    setSavingAdd(true);
+    setError('');
+
+    try {
+      const response = await createCareRecipient(token, payload(add));
+      setItems((current) => [response.data, ...current]);
+      setAdd(empty);
+      setAddOpen(false);
+    } catch (e: unknown) {
+      setError(getUserErrorMessage(e, 'We could not add this person.'));
+    } finally {
+      setSavingAdd(false);
+    }
+  }
+
+  async function saveEdit(recipient: CareRecipient) {
+    if (!token || busyId) return;
+    if (edit.firstName.trim().length < 2) {
+      setError("Please enter the person's first name.");
+      return;
+    }
+
+    setBusyId(recipient.id);
+    setError('');
+
+    try {
+      const response = await updateCareRecipient(
+        token,
+        recipient.id,
+        payload(edit),
+      );
+      setItems((current) =>
+        current.map((entry) =>
+          entry.id === recipient.id ? response.data : entry,
+        ),
+      );
+      setExpandedId(null);
+    } catch (e: unknown) {
+      setError(getUserErrorMessage(e, 'We could not save these details.'));
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function remove(recipient: CareRecipient) {
+    if (!token || busyId) return;
+
+    setBusyId(recipient.id);
+    setError('');
+
+    try {
+      await deleteCareRecipient(token, recipient.id);
+      setItems((current) =>
+        current.filter((entry) => entry.id !== recipient.id),
+      );
+      if (expandedId === recipient.id) setExpandedId(null);
+      setConfirmRemoveId(null);
+    } catch (e: unknown) {
+      setError(getUserErrorMessage(e, 'We could not remove this person.'));
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  return (
+    <>
+      <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => router.replace('/(client)/account' as any)}
+          style={styles.back}
+        >
+          <Text style={styles.backText}>← Back to Account</Text>
+        </Pressable>
+
+        <View style={styles.headerRow}>
+          <View style={styles.headerCopy}>
+            <Text style={styles.eyebrow}>PEOPLE YOU CARE FOR</Text>
+            <Text style={styles.title}>Care recipients</Text>
+            <Text style={styles.subtitle}>
+              Keep their care details ready for future bookings.
+            </Text>
+          </View>
+
+          <Pressable
+            onPress={() => {
+              setAdd(empty);
+              setAddOpen(true);
+              setError('');
+            }}
+            style={styles.addButton}
+          >
+            <Text style={styles.addButtonText}>+ Add person</Text>
+          </Pressable>
         </View>
-      </View>)}
-  </ScrollView>;
+
+        {error ? (
+          <View style={styles.errorBox}>
+            <Text style={styles.error}>{error}</Text>
+          </View>
+        ) : null}
+
+        {loading ? (
+          <ActivityIndicator color={theme.colors.primary} style={styles.loader} />
+        ) : null}
+
+        {!loading && items.length === 0 ? (
+          <View style={styles.empty}>
+            <Text style={styles.emptyTitle}>No one added yet</Text>
+            <Text style={styles.emptyText}>
+              Add the first person you arrange care for.
+            </Text>
+          </View>
+        ) : null}
+
+        <View style={styles.list}>
+          {items.map((recipient) => {
+            const expanded = expandedId === recipient.id;
+            const confirming = confirmRemoveId === recipient.id;
+            const fullName = [recipient.firstName, recipient.lastName]
+              .filter(Boolean)
+              .join(' ');
+
+            return (
+              <View key={recipient.id} style={styles.card}>
+                <Text style={styles.name}>{fullName}</Text>
+                {recipient.relationship ? (
+                  <Text style={styles.meta}>{recipient.relationship}</Text>
+                ) : null}
+                {recipient.dateOfBirth ? (
+                  <Text style={styles.meta}>
+                    Born {String(recipient.dateOfBirth).slice(0, 10)}
+                  </Text>
+                ) : null}
+
+                <View style={styles.actions}>
+                  <Pressable
+                    onPress={() => openEdit(recipient)}
+                    style={styles.textButton}
+                  >
+                    <Text style={styles.textButtonText}>
+                      {expanded ? 'Close' : 'Edit details'}
+                    </Text>
+                  </Pressable>
+
+                  <Pressable
+                    onPress={() =>
+                      setConfirmRemoveId(confirming ? null : recipient.id)
+                    }
+                    style={styles.removeButton}
+                  >
+                    <Text style={styles.removeText}>
+                      {confirming ? 'Cancel' : 'Remove'}
+                    </Text>
+                  </Pressable>
+                </View>
+
+                {confirming ? (
+                  <View style={styles.confirmStrip}>
+                    <Text style={styles.confirmText}>
+                      Remove {recipient.firstName} from your care list? Past care
+                      history stays unchanged.
+                    </Text>
+                    <Pressable
+                      disabled={busyId === recipient.id}
+                      onPress={() => void remove(recipient)}
+                      style={styles.confirmDanger}
+                    >
+                      {busyId === recipient.id ? (
+                        <ActivityIndicator color={theme.colors.textInverse} />
+                      ) : (
+                        <Text style={styles.confirmDangerText}>Yes, remove</Text>
+                      )}
+                    </Pressable>
+                  </View>
+                ) : null}
+
+                {expanded ? (
+                  <View style={styles.expanded}>
+                    <RecipientFields form={edit} setForm={setEdit} />
+                    <Pressable
+                      disabled={busyId === recipient.id}
+                      onPress={() => void saveEdit(recipient)}
+                      style={styles.primary}
+                    >
+                      {busyId === recipient.id ? (
+                        <ActivityIndicator color={theme.colors.textInverse} />
+                      ) : (
+                        <Text style={styles.primaryText}>Save changes</Text>
+                      )}
+                    </Pressable>
+                  </View>
+                ) : null}
+              </View>
+            );
+          })}
+        </View>
+      </ScrollView>
+
+      <Modal
+        visible={addOpen}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setAddOpen(false)}
+      >
+        <View style={styles.overlay}>
+          <Pressable style={styles.scrim} onPress={() => setAddOpen(false)} />
+          <View style={styles.sheet}>
+            <View style={styles.sheetGrabber} />
+            <View style={styles.sheetHeader}>
+              <View style={styles.headerCopy}>
+                <Text style={styles.sheetTitle}>Add someone</Text>
+                <Text style={styles.sheetSubtitle}>
+                  You can add more care preferences later.
+                </Text>
+              </View>
+              <Pressable onPress={() => setAddOpen(false)}>
+                <Text style={styles.closeText}>Close</Text>
+              </Pressable>
+            </View>
+
+            <ScrollView keyboardShouldPersistTaps="handled">
+              <RecipientFields form={add} setForm={setAdd} />
+              <Pressable
+                disabled={savingAdd}
+                onPress={() => void saveNew()}
+                style={styles.primary}
+              >
+                {savingAdd ? (
+                  <ActivityIndicator color={theme.colors.textInverse} />
+                ) : (
+                  <Text style={styles.primaryText}>Add person</Text>
+                )}
+              </Pressable>
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
+    </>
+  );
 }
-function createStyles(theme: ReturnType<typeof useCaretakeTheme>) { return StyleSheet.create({
-  page:{padding:20,paddingBottom:80,gap:16,backgroundColor:'theme.colors.background'},
-  header:{gap:12},eyebrow:{fontSize:12,fontWeight:'800',letterSpacing:1,color:theme.colors.primary},title:{fontSize:30,fontWeight:'800',color:theme.colors.text},
-  copy:{fontSize:15,lineHeight:21,color:theme.colors.textSecondary},card:{backgroundColor:theme.colors.surface,borderRadius:16,padding:16,gap:12},
-  sectionTitle:{fontSize:19,fontWeight:'800',color:theme.colors.text},field:{gap:6},label:{fontSize:14,fontWeight:'700',color:theme.colors.text},
-  input:{borderWidth:1,borderColor:'theme.colors.border',borderRadius:10,paddingHorizontal:12,paddingVertical:11,backgroundColor:theme.colors.surface,color:theme.colors.text},
-  multiline:{minHeight:82,textAlignVertical:'top'},row:{flexDirection:'row',gap:10,flexWrap:'wrap'},
-  primary:{backgroundColor:'theme.colors.text',borderRadius:10,paddingHorizontal:16,paddingVertical:12},primaryText:{color:theme.colors.textInverse,fontWeight:'800'},
-  secondary:{borderWidth:1,borderColor:'theme.colors.border',borderRadius:10,paddingHorizontal:14,paddingVertical:11},secondaryText:{fontWeight:'700',color:theme.colors.text},
-  danger:{borderWidth:1,borderColor:'theme.colors.danger',borderRadius:10,paddingHorizontal:14,paddingVertical:11},dangerText:{color:'theme.colors.danger',fontWeight:'800'},
-  error:{color:'theme.colors.danger',fontSize:14},name:{fontSize:18,fontWeight:'800',color:theme.colors.text}
-}); }
+
+function RecipientFields({
+  form,
+  setForm,
+}: {
+  form: Form;
+  setForm: React.Dispatch<React.SetStateAction<Form>>;
+}) {
+  function field(
+    key: keyof Form,
+    label: string,
+    multiline = false,
+    placeholder?: string,
+  ) {
+    return (
+      <View style={styles.field}>
+        <Text style={styles.fieldLabel}>{label}</Text>
+        <TextInput
+          value={form[key]}
+          onChangeText={(value) =>
+            setForm((current) => ({ ...current, [key]: value }))
+          }
+          placeholder={placeholder}
+          placeholderTextColor={theme.colors.textTertiary}
+          multiline={multiline}
+          textAlignVertical={multiline ? 'top' : 'center'}
+          style={[styles.input, multiline && styles.multiline]}
+        />
+      </View>
+    );
+  }
+
+  return (
+    <>
+      <View style={styles.twoCol}>
+        <View style={styles.flex}>{field('firstName', 'First name')}</View>
+        <View style={styles.flex}>{field('lastName', 'Last name')}</View>
+      </View>
+      <View style={styles.twoCol}>
+        <View style={styles.flex}>
+          {field('relationship', 'Relationship', false, 'e.g. Daughter')}
+        </View>
+        <View style={styles.flex}>
+          {field('dateOfBirth', 'Date of birth', false, 'YYYY-MM-DD')}
+        </View>
+      </View>
+      {field('allergies', 'Allergies', true)}
+      {field('medicalNotes', 'Care notes', true)}
+      {field('specialNeeds', 'Support preferences', true)}
+      {field('emergencyInstructions', 'Emergency instructions', true)}
+    </>
+  );
+}
+
+const styles = StyleSheet.create({
+  screen: { flex: 1, backgroundColor: theme.colors.background },
+  content: { padding: 20, paddingBottom: 100 },
+  back: {
+    alignSelf: 'flex-start',
+    minHeight: 44,
+    justifyContent: 'center',
+    marginBottom: 8,
+  },
+  backText: { ...theme.typography.button, color: theme.colors.primary },
+  headerRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: 12,
+  },
+  headerCopy: { flex: 1 },
+  eyebrow: { ...theme.typography.label, color: theme.colors.primary },
+  title: { ...theme.typography.titleLarge, color: theme.colors.text, marginTop: 4 },
+  subtitle: {
+    ...theme.typography.body,
+    color: theme.colors.textSecondary,
+    marginTop: 4,
+  },
+  addButton: {
+    minHeight: 44,
+    justifyContent: 'center',
+    paddingHorizontal: 14,
+    borderRadius: theme.radius.md,
+    backgroundColor: theme.colors.primary,
+  },
+  addButtonText: { ...theme.typography.button, color: theme.colors.textInverse },
+  loader: { marginTop: 24 },
+  errorBox: {
+    marginTop: 16,
+    padding: 12,
+    borderRadius: theme.radius.md,
+    backgroundColor: theme.colors.surfaceMuted,
+  },
+  error: { ...theme.typography.body, color: theme.colors.danger },
+  empty: {
+    marginTop: 28,
+    padding: 18,
+    borderRadius: theme.radius.lg,
+    backgroundColor: theme.colors.surfaceMuted,
+  },
+  emptyTitle: { ...theme.typography.headline, color: theme.colors.text },
+  emptyText: {
+    ...theme.typography.body,
+    color: theme.colors.textSecondary,
+    marginTop: 4,
+  },
+  list: { marginTop: 20, gap: 10 },
+  card: {
+    backgroundColor: theme.colors.surface,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    borderRadius: theme.radius.lg,
+    padding: 15,
+  },
+  name: { ...theme.typography.headline, color: theme.colors.text },
+  meta: {
+    ...theme.typography.caption,
+    color: theme.colors.textSecondary,
+    marginTop: 3,
+  },
+  actions: { flexDirection: 'row', gap: 6, marginTop: 10 },
+  textButton: { minHeight: 40, justifyContent: 'center', paddingHorizontal: 10 },
+  textButtonText: { ...theme.typography.button, color: theme.colors.primary },
+  removeButton: { minHeight: 40, justifyContent: 'center', paddingHorizontal: 10 },
+  removeText: { ...theme.typography.button, color: theme.colors.danger },
+  confirmStrip: {
+    marginTop: 10,
+    padding: 12,
+    borderRadius: theme.radius.md,
+    backgroundColor: theme.colors.surfaceMuted,
+  },
+  confirmText: { ...theme.typography.body, color: theme.colors.textSecondary },
+  confirmDanger: {
+    alignSelf: 'flex-start',
+    marginTop: 10,
+    minHeight: 42,
+    justifyContent: 'center',
+    paddingHorizontal: 14,
+    borderRadius: theme.radius.md,
+    backgroundColor: theme.colors.danger,
+  },
+  confirmDangerText: { ...theme.typography.button, color: theme.colors.textInverse },
+  expanded: {
+    marginTop: 12,
+    paddingTop: 12,
+    borderTopWidth: 1,
+    borderTopColor: theme.colors.border,
+  },
+  field: { marginTop: 10 },
+  fieldLabel: { ...theme.typography.label, color: theme.colors.text, marginBottom: 5 },
+  input: {
+    ...theme.typography.body,
+    color: theme.colors.text,
+    minHeight: 46,
+    paddingHorizontal: 12,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    borderRadius: theme.radius.md,
+    backgroundColor: theme.colors.background,
+  },
+  multiline: { minHeight: 82, paddingTop: 12 },
+  twoCol: { flexDirection: 'row', gap: 10 },
+  flex: { flex: 1 },
+  primary: {
+    minHeight: 48,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 14,
+    borderRadius: theme.radius.md,
+    backgroundColor: theme.colors.primary,
+  },
+  primaryText: { ...theme.typography.button, color: theme.colors.textInverse },
+  overlay: { flex: 1, justifyContent: 'flex-end' },
+  scrim: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(0,0,0,0.28)' },
+  sheet: {
+    maxHeight: '88%',
+    backgroundColor: theme.colors.background,
+    borderTopLeftRadius: 28,
+    borderTopRightRadius: 28,
+    padding: 20,
+    paddingBottom: 34,
+  },
+  sheetGrabber: {
+    alignSelf: 'center',
+    width: 44,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: theme.colors.border,
+    marginBottom: 14,
+  },
+  sheetHeader: { flexDirection: 'row', justifyContent: 'space-between', gap: 12, marginBottom: 8 },
+  sheetTitle: { ...theme.typography.headline, color: theme.colors.text },
+  sheetSubtitle: {
+    ...theme.typography.body,
+    color: theme.colors.textSecondary,
+    marginTop: 3,
+  },
+  closeText: { ...theme.typography.button, color: theme.colors.primary },
+});

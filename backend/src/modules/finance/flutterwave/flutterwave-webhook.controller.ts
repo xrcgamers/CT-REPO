@@ -1,3 +1,4 @@
+// CARETAKE_FINANCE_MVP1_COMPLETION_V1
 import {
   Body,
   Controller,
@@ -37,6 +38,13 @@ export class FlutterwaveWebhookController {
     )
     signature:
       string | undefined,
+
+    @Headers(
+      'verif-hash',
+    )
+    legacyHash:
+      string | undefined,
+
     @Body()
     payload:
       FlutterwaveWebhookPayload,
@@ -44,6 +52,7 @@ export class FlutterwaveWebhookController {
     this.service.verifyWebhookSignature(
       req.rawBody,
       signature,
+      legacyHash,
     );
 
     await this.service.acceptWebhook(

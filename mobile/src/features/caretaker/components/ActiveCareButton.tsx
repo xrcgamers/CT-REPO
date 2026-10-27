@@ -34,6 +34,13 @@ function currentAssignment(items: CaretakerAssignment[]) {
   ) ?? null;
 }
 
+/*
+ * CARETAKE_ACTIVE_FLOATING_PANEL_V1
+ *
+ * This global floating control is the only launcher for Active Care.
+ * The hidden active route renders as a floating workflow panel and exits
+ * automatically when there is no active session.
+ */
 export function ActiveCareButton() {
   const { session } = useAuth();
   const pathname = usePathname();

@@ -19,6 +19,7 @@ import {
   useFocusEffect,
   useLocalSearchParams,
 } from 'expo-router';
+import { safeBack } from '@/lib/navigation';
 
 import {
   acceptContractTimeChange,
@@ -444,7 +445,7 @@ export default function CaretakerContractSessionDetailScreen() {
 
         <Pressable
           onPress={() =>
-            router.back()
+            safeBack('/(caretaker)/schedule')
           }
           style={
             styles.secondaryButton
@@ -491,7 +492,7 @@ export default function CaretakerContractSessionDetailScreen() {
       >
         <Pressable
           onPress={() =>
-            router.back()
+            safeBack('/(caretaker)/schedule')
           }
           style={
             styles.back

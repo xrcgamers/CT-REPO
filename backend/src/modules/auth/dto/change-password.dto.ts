@@ -6,9 +6,9 @@ export class ChangePasswordDto {
   @IsString()
   changeToken!: string;
 
-  @ApiProperty({ minLength: 15, maxLength: 128 })
+  @ApiProperty({ minLength: 8, maxLength: 128 })
   @IsString()
-  @MinLength(15)
+  @MinLength(8)
   @MaxLength(128)
   newPassword!: string;
 }

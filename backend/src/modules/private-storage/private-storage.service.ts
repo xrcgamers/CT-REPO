@@ -25,10 +25,13 @@ export class PrivateStorageService
   implements OnModuleDestroy
 {
   private readonly client:
-    S3Client;
+    S3Client | null;
 
   private readonly bucket:
-    string;
+    string | null;
+
+  private readonly configured:
+    boolean;
 
   private readonly uploadTtlSeconds =
     10 * 60;
@@ -43,49 +46,70 @@ export class PrivateStorageService
     const accountId =
       this.config.get<string>(
         'R2_ACCOUNT_ID',
-      );
+      )?.trim();
+
     const accessKeyId =
       this.config.get<string>(
         'R2_ACCESS_KEY_ID',
-      );
+      )?.trim();
+
     const secretAccessKey =
       this.config.get<string>(
         'R2_SECRET_ACCESS_KEY',
-      );
+      )?.trim();
+
     const bucket =
       this.config.get<string>(
         'R2_PRIVATE_BUCKET',
+      )?.trim();
+
+    const values = [
+      accountId,
+      accessKeyId,
+      secretAccessKey,
+      bucket,
+    ];
+
+    const hasMissing =
+      values.some(value => !value);
+
+    const hasPlaceholder =
+      values.some(
+        value =>
+          Boolean(value) &&
+          /your[_-]?cloudflare|your[_-]?r2|replace[_-]?me|example/i.test(
+            value!,
+          ),
       );
 
-    if (
-      !accountId ||
-      !accessKeyId ||
-      !secretAccessKey ||
-      !bucket
-    ) {
-      throw new Error(
-        'R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY and R2_PRIVATE_BUCKET are required',
-      );
-    }
+    this.configured =
+      !hasMissing &&
+      !hasPlaceholder;
 
     this.bucket =
-      bucket;
+      this.configured
+        ? bucket!
+        : null;
 
     this.client =
-      new S3Client({
-        region:
-          'auto',
-        endpoint:
-          `https://${accountId}.r2.cloudflarestorage.com`,
-        credentials: {
-          accessKeyId,
-          secretAccessKey,
-        },
-      });
+      this.configured
+        ? new S3Client({
+            region:
+              'auto',
+            endpoint:
+              `https://${accountId}.r2.cloudflarestorage.com`,
+            credentials: {
+              accessKeyId:
+                accessKeyId!,
+              secretAccessKey:
+                secretAccessKey!,
+            },
+          })
+        : null;
   }
 
   onModuleDestroy() {
-    this.client.destroy();
+    this.client?.destroy();
   }
 
   createStorageKey(
@@ -121,10 +145,16 @@ export class PrivateStorageService
       storageKey,
     );
 
+    const {
+      client,
+      bucket,
+    } =
+      this.requireConfigured();
+
     const command =
       new PutObjectCommand({
         Bucket:
-          this.bucket,
+          bucket,
         Key:
           storageKey,
         ContentType:
@@ -133,7 +163,7 @@ export class PrivateStorageService
 
     const uploadUrl =
       await getSignedUrl(
-        this.client,
+        client,
         command,
         {
           expiresIn:
@@ -166,16 +196,22 @@ export class PrivateStorageService
       storageKey,
     );
 
+    const {
+      client,
+      bucket,
+    } =
+      this.requireConfigured();
+
     await this.assertObjectExists(
       storageKey,
     );
 
     const downloadUrl =
       await getSignedUrl(
-        this.client,
+        client,
         new GetObjectCommand({
           Bucket:
-            this.bucket,
+            bucket,
           Key:
             storageKey,
         }),
@@ -197,6 +233,12 @@ export class PrivateStorageService
     expectedMimeType?: string,
     expectedFileSize?: number,
   ) {
+    const {
+      client,
+      bucket,
+    } =
+      this.requireConfigured();
+
     this.assertSafeKey(
       storageKey,
     );
@@ -205,10 +247,10 @@ export class PrivateStorageService
 
     try {
       head =
-        await this.client.send(
+        await client.send(
           new HeadObjectCommand({
             Bucket:
-              this.bucket,
+              bucket,
             Key:
               storageKey,
           }),
@@ -275,11 +317,14 @@ export class PrivateStorageService
   private async assertObjectExists(
     storageKey: string,
   ) {
+    const { client, bucket } =
+      this.requireConfigured();
+
     try {
-      await this.client.send(
+      await client.send(
         new HeadObjectCommand({
           Bucket:
-            this.bucket,
+            bucket,
           Key:
             storageKey,
         }),
@@ -289,6 +334,28 @@ export class PrivateStorageService
         'Stored file was not found',
       );
     }
+  }
+
+  private requireConfigured() {
+    if (
+      !this.configured ||
+      !this.client ||
+      !this.bucket
+    ) {
+      throw new BadRequestException({
+        code:
+          'PRIVATE_STORAGE_NOT_CONFIGURED',
+        message:
+          'Private storage is not configured. Set real Cloudflare R2 credentials before uploading or downloading private files.',
+      });
+    }
+
+    return {
+      client:
+        this.client,
+      bucket:
+        this.bucket,
+    };
   }
 
   private assertSafeKey(

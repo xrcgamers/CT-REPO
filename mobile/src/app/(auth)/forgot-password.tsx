@@ -46,7 +46,7 @@ export default function ForgotPasswordScreen() {
   });
 
   const reset = () => run(async () => {
-    if (password.length < 15) throw new Error('Password must be at least 15 characters.');
+    if (password.length < 8) throw new Error('Password must be at least 8 characters.');
     if (password.length > 128) throw new Error('Password cannot exceed 128 characters.');
     if (password !== confirmPassword) throw new Error('Passwords do not match.');
     await resetPassword(resetToken, password);

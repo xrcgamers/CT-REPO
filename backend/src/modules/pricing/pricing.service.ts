@@ -1,13 +1,17 @@
+// CARETAKE_HOME_CARE_QUANTITY_V1
+// CARETAKE_PRICING_BACKBONE_V2_1
 import {
   BadRequestException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
 import {
+  BookingMode,
   PriceCalculationType,
   PricingPolicyStatus,
   Prisma,
   Role,
+  ServiceType,
 } from '@prisma/client';
 
 import {
@@ -34,6 +38,19 @@ export interface HourlyBookingQuote {
   adjustmentsAmount: number;
   finalAmount: number;
   calculationDetails: Prisma.InputJsonValue;
+}
+
+export interface BookingQuoteInput {
+  serviceType: ServiceType;
+  durationMinutes: number;
+  activityNames?: string[];
+  activitySelections?: Array<{
+    code: string;
+    quantity: number;
+  }>;
+  recipientCount?: number;
+  bookingMode?: BookingMode;
+  requestedStartAt?: string;
 }
 
 interface AuditContext {
@@ -486,6 +503,792 @@ export class PricingService {
         shortSessionRulesApplied:
           false,
       },
+    };
+  }
+
+
+  async getBookingQuote(
+    input: BookingQuoteInput,
+  ): Promise<HourlyBookingQuote> {
+    const durationMinutes =
+      Math.round(input.durationMinutes);
+
+    if (
+      !Number.isInteger(durationMinutes) ||
+      durationMinutes <= 0 ||
+      durationMinutes > 9 * 60
+    ) {
+      throw new BadRequestException({
+        code: 'DURATION_OUT_OF_RANGE',
+        message: 'Choose a valid booking duration up to 9 hours.',
+      });
+    }
+
+    const policy =
+      await this.getActivePolicy();
+
+    const [
+      servicePolicy,
+      factors,
+      discounts,
+    ] = await Promise.all([
+      this.prisma.pricingServicePolicy.findFirst({
+        where: {
+          pricingPolicyId: policy.id,
+          serviceType: input.serviceType,
+          active: true,
+        },
+      }),
+
+      this.prisma.pricingFactor.findMany({
+        where: {
+          pricingPolicyId: policy.id,
+          serviceType: input.serviceType,
+          active: true,
+        },
+        include: {
+          options: {
+            where: { active: true },
+            orderBy: { sortOrder: 'asc' },
+          },
+        },
+        orderBy: [
+          { sortOrder: 'asc' },
+          { displayName: 'asc' },
+        ],
+      }),
+
+      this.prisma.pricingDiscountRule.findMany({
+        where: {
+          pricingPolicyId: policy.id,
+          active: true,
+        },
+        orderBy: [
+          { priority: 'desc' },
+          { createdAt: 'asc' },
+        ],
+      }),
+    ]);
+
+    const minimumMinutes =
+      servicePolicy?.minimumDurationMinutes ??
+      policy.minimumBookingMinutes;
+
+    if (durationMinutes < minimumMinutes) {
+      throw new BadRequestException({
+        code: 'BOOKING_BELOW_MINIMUM_DURATION',
+        message:
+          'Choose at least ' +
+          minimumMinutes +
+          ' minutes for this service.',
+      });
+    }
+
+    const increment =
+      servicePolicy?.durationIncrementMinutes;
+
+    if (
+      increment != null &&
+      increment > 0 &&
+      durationMinutes % increment !== 0
+    ) {
+      throw new BadRequestException({
+        code: 'DURATION_INCREMENT_INVALID',
+        message:
+          'Choose care time in ' +
+          increment +
+          '-minute increments.',
+      });
+    }
+
+    const ninthHourFreeApplied =
+      durationMinutes === 9 * 60;
+
+    const freeMinutes =
+      ninthHourFreeApplied ? 60 : 0;
+
+    const billableMinutes =
+      Math.max(
+        durationMinutes - freeMinutes,
+        minimumMinutes,
+      );
+
+    const durationAmount =
+      Math.round(
+        (
+          policy.standardHourlyRate *
+          billableMinutes
+        ) / 60,
+      );
+
+    const normalize = (value: string) =>
+      value.trim().toLocaleLowerCase();
+
+    const selectedNames = [
+      ...new Set(
+        (input.activityNames ?? [])
+          .map((name) => name.trim())
+          .filter(Boolean),
+      ),
+    ];
+
+    const structuredSelections =
+      (input.activitySelections ?? [])
+        .map((selection) => ({
+          code: selection.code.trim(),
+          quantity: Math.round(selection.quantity),
+        }))
+        .filter(
+          (selection) =>
+            selection.code.length > 0 &&
+            Number.isInteger(selection.quantity) &&
+            selection.quantity > 0,
+        );
+
+    const activityFactors =
+      factors.filter((factor) =>
+        [
+          'ACTIVITY',
+          'TASK',
+          'SUPPORT',
+          'SUPPLY',
+          'ADDON',
+        ].includes(String(factor.factorType)),
+      );
+
+    const byName =
+      new Map(
+        activityFactors.map((factor) => [
+          normalize(factor.displayName),
+          factor,
+        ]),
+      );
+
+    const byCode =
+      new Map<string, (typeof activityFactors)[number]>();
+
+    for (const factor of activityFactors) {
+      byCode.set(factor.code, factor);
+
+      if (factor.serviceItemCode) {
+        byCode.set(
+          factor.serviceItemCode,
+          factor,
+        );
+      }
+    }
+
+    const recipientCount =
+      Math.max(
+        0,
+        input.recipientCount ?? 1,
+      );
+
+    function amountOf(value: unknown) {
+      const number = Number(value ?? 0);
+      return Number.isFinite(number)
+        ? number
+        : 0;
+    }
+
+    const selections =
+      structuredSelections.length > 0
+        ? structuredSelections.map((selection) => ({
+            factor:
+              byCode.get(selection.code) ?? null,
+            requestedName:
+              selection.code,
+            quantity:
+              selection.quantity,
+          }))
+        : selectedNames.map((name) => ({
+            factor:
+              byName.get(normalize(name)) ?? null,
+            requestedName:
+              name,
+            quantity:
+              1,
+          }));
+
+    const selectedActivities =
+      selections.map((selection) => {
+        const factor =
+          selection.factor;
+
+        if (!factor) {
+          throw new BadRequestException({
+            code: 'ACTIVITY_PRICING_NOT_CONFIGURED',
+            message:
+              'Pricing is not configured for "' +
+              selection.requestedName +
+              '". Please refresh the service options.',
+          });
+        }
+
+        const minimumQuantity =
+          factor.minimumQuantity ?? 1;
+        const maximumQuantity =
+          factor.maximumQuantity ?? 100;
+        const quantity =
+          selection.quantity;
+
+        if (
+          quantity < minimumQuantity ||
+          quantity > maximumQuantity
+        ) {
+          throw new BadRequestException({
+            code: 'ACTIVITY_QUANTITY_INVALID',
+            message:
+              factor.displayName +
+              ' quantity must be between ' +
+              minimumQuantity +
+              ' and ' +
+              maximumQuantity +
+              '.',
+          });
+        }
+
+        const amount =
+          amountOf(factor.amount);
+
+        let charge = 0;
+
+        switch (factor.pricingMethod) {
+          case 'INCLUDED':
+            charge = 0;
+            break;
+          case 'FIXED':
+            charge = amount;
+            break;
+          case 'PER_HOUR':
+            charge =
+              Math.round(
+                amount *
+                  (durationMinutes / 60),
+              );
+            break;
+          case 'PER_RECIPIENT':
+            charge =
+              Math.round(
+                amount *
+                  Math.max(recipientCount, 1),
+              );
+            break;
+          case 'PERCENT':
+            charge =
+              Math.round(
+                durationAmount *
+                  (amount / 100),
+              );
+            break;
+          case 'PER_UNIT':
+          case 'PER_OCCURRENCE':
+            charge =
+              Math.round(
+                amount * quantity,
+              );
+            break;
+          default:
+            charge = 0;
+        }
+
+        return {
+          code: factor.code,
+          serviceItemCode:
+            factor.serviceItemCode,
+          name:
+            factor.displayName,
+          pricingMethod:
+            factor.pricingMethod,
+          configuredAmount:
+            amount,
+          quantity,
+          estimatedMinutes:
+            factor.estimatedMinutes != null
+              ? factor.estimatedMinutes * quantity
+              : null,
+          charge:
+            Math.max(
+              0,
+              Math.round(charge),
+            ),
+        };
+      });
+
+    const activitySubtotal =
+      selectedActivities.reduce(
+        (total, row) =>
+          total + row.charge,
+        0,
+      );
+
+    const now =
+      new Date();
+
+    const requestedStartAt =
+      input.requestedStartAt
+        ? new Date(input.requestedStartAt)
+        : now;
+
+    const validRequestedStart =
+      !Number.isNaN(
+        requestedStartAt.getTime(),
+      );
+
+    const serviceMatches = (
+      raw: unknown,
+    ) => {
+      if (!Array.isArray(raw) || raw.length === 0) {
+        return true;
+      }
+
+      return raw.includes(
+        input.serviceType,
+      );
+    };
+
+    const dateMatches = (rule: {
+      startsAt: Date | null;
+      endsAt: Date | null;
+    }) => {
+      if (
+        rule.startsAt &&
+        requestedStartAt < rule.startsAt
+      ) {
+        return false;
+      }
+
+      if (
+        rule.endsAt &&
+        requestedStartAt > rule.endsAt
+      ) {
+        return false;
+      }
+
+      return true;
+    };
+
+    const weekdayMatches = (
+      raw: unknown,
+    ) => {
+      if (!Array.isArray(raw) || raw.length === 0) {
+        return true;
+      }
+
+      return raw.includes(
+        requestedStartAt.getDay(),
+      );
+    };
+
+    const activityDiscountRule =
+      discounts
+        .filter(
+          (rule) =>
+            rule.appliesToActivitySubtotal &&
+            rule.minimumActivities != null &&
+            selectedActivities.length >=
+              rule.minimumActivities &&
+            serviceMatches(rule.serviceTypes) &&
+            dateMatches(rule) &&
+            weekdayMatches(rule.weekdays),
+        )
+        .sort(
+          (a, b) =>
+            (b.minimumActivities ?? 0) -
+              (a.minimumActivities ?? 0) ||
+            b.priority - a.priority,
+        )[0] ?? null;
+
+    let activityDiscountAmount = 0;
+
+    if (activityDiscountRule) {
+      const value =
+        amountOf(
+          activityDiscountRule.value,
+        );
+
+      activityDiscountAmount =
+        activityDiscountRule.discountType ===
+        'PERCENT'
+          ? Math.round(
+              activitySubtotal *
+                (value / 100),
+            )
+          : Math.round(value);
+
+      activityDiscountAmount =
+        Math.min(
+          activitySubtotal,
+          Math.max(
+            0,
+            activityDiscountAmount,
+          ),
+        );
+    }
+
+    const discountedActivitySubtotal =
+      Math.max(
+        0,
+        activitySubtotal -
+          activityDiscountAmount,
+      );
+
+    let recipientAdjustmentAmount = 0;
+
+    const additionalRecipients =
+      Math.max(
+        0,
+        recipientCount - 1,
+      );
+
+    if (
+      additionalRecipients > 0 &&
+      servicePolicy
+    ) {
+      const value =
+        amountOf(
+          servicePolicy.additionalRecipientValue,
+        );
+
+      if (
+        servicePolicy.additionalRecipientMode ===
+        'FIXED'
+      ) {
+        recipientAdjustmentAmount =
+          Math.round(
+            value *
+              additionalRecipients,
+          );
+      }
+
+      if (
+        servicePolicy.additionalRecipientMode ===
+        'PERCENT'
+      ) {
+        recipientAdjustmentAmount =
+          Math.round(
+            (
+              durationAmount +
+              discountedActivitySubtotal
+            ) *
+              (value / 100) *
+              additionalRecipients,
+          );
+      }
+    }
+
+    const scheduleFactors =
+      factors.filter(
+        (factor) =>
+          factor.factorType ===
+          'SCHEDULE',
+      );
+
+    const hour =
+      validRequestedStart
+        ? requestedStartAt.getHours()
+        : 12;
+
+    const weekday =
+      validRequestedStart
+        ? requestedStartAt.getDay()
+        : 1;
+
+    const scheduleAdjustments =
+      scheduleFactors
+        .filter((factor) => {
+          const code =
+            factor.code.toUpperCase();
+
+          if (
+            code.includes('URGENT') ||
+            code.includes('SOON')
+          ) {
+            return (
+              input.bookingMode ===
+                BookingMode.NOW ||
+              input.bookingMode ===
+                BookingMode.SOON
+            );
+          }
+
+          if (code.includes('NIGHT')) {
+            return hour >= 20 || hour < 6;
+          }
+
+          if (
+            code.includes('WEEKEND')
+          ) {
+            return weekday === 0 || weekday === 6;
+          }
+
+          /*
+           * Public-holiday rules need a holiday calendar source.
+           * Seeded holiday factors are disabled until that source exists.
+           */
+          if (
+            code.includes('HOLIDAY')
+          ) {
+            return false;
+          }
+
+          return false;
+        })
+        .map((factor) => {
+          const configured =
+            amountOf(factor.amount);
+
+          const careBase =
+            durationAmount +
+            discountedActivitySubtotal +
+            recipientAdjustmentAmount;
+
+          const amount =
+            factor.pricingMethod ===
+            'PERCENT'
+              ? Math.round(
+                  careBase *
+                    (configured / 100),
+                )
+              : factor.pricingMethod ===
+                'FIXED'
+                ? Math.round(configured)
+                : 0;
+
+          return {
+            code: factor.code,
+            name:
+              factor.displayName,
+            pricingMethod:
+              factor.pricingMethod,
+            configuredAmount:
+              configured,
+            amount:
+              Math.max(0, amount),
+          };
+        });
+
+    const scheduleAdjustmentAmount =
+      scheduleAdjustments.reduce(
+        (total, row) =>
+          total + row.amount,
+        0,
+      );
+
+    const careBeforeGeneralDiscount =
+      durationAmount +
+      discountedActivitySubtotal +
+      recipientAdjustmentAmount +
+      scheduleAdjustmentAmount;
+
+    const eligibleGeneralDiscounts =
+      discounts.filter(
+        (rule) =>
+          !rule.appliesToActivitySubtotal &&
+          !rule.firstBookingOnly &&
+          serviceMatches(rule.serviceTypes) &&
+          dateMatches(rule) &&
+          weekdayMatches(rule.weekdays),
+      );
+
+    const primaryGeneral =
+      eligibleGeneralDiscounts.find(
+        (rule) => !rule.stackable,
+      );
+
+    const stackableGeneral =
+      eligibleGeneralDiscounts.filter(
+        (rule) => rule.stackable,
+      );
+
+    const selectedGeneralRules = [
+      ...(primaryGeneral
+        ? [primaryGeneral]
+        : []),
+      ...stackableGeneral,
+    ];
+
+    const generalDiscountRows =
+      selectedGeneralRules.map(
+        (rule) => {
+          const value =
+            amountOf(rule.value);
+
+          const amount =
+            rule.discountType ===
+            'PERCENT'
+              ? Math.round(
+                  careBeforeGeneralDiscount *
+                    (value / 100),
+                )
+              : Math.round(value);
+
+          return {
+            id: rule.id,
+            name: rule.name,
+            discountType:
+              rule.discountType,
+            value,
+            amount:
+              Math.max(
+                0,
+                amount,
+              ),
+          };
+        },
+      );
+
+    let generalDiscountAmount =
+      generalDiscountRows.reduce(
+        (total, row) =>
+          total + row.amount,
+        0,
+      );
+
+    const maxCombinedPercent =
+      Number(
+        policy.maximumCombinedDiscountPercent ??
+          100,
+      );
+
+    if (
+      Number.isFinite(maxCombinedPercent) &&
+      maxCombinedPercent >= 0
+    ) {
+      const maxDiscountAmount =
+        Math.round(
+          careBeforeGeneralDiscount *
+            (maxCombinedPercent / 100),
+        );
+
+      generalDiscountAmount =
+        Math.min(
+          generalDiscountAmount,
+          maxDiscountAmount,
+        );
+    }
+
+    generalDiscountAmount =
+      Math.min(
+        careBeforeGeneralDiscount,
+        Math.max(
+          0,
+          generalDiscountAmount,
+        ),
+      );
+
+    const finalAmount =
+      Math.max(
+        0,
+        careBeforeGeneralDiscount -
+          generalDiscountAmount,
+      );
+
+    const adjustmentsAmount =
+      finalAmount -
+      durationAmount;
+
+    return {
+      pricingPolicyId:
+        policy.id,
+      policyVersion:
+        policy.version,
+      calculationType:
+        PriceCalculationType.HOURLY,
+      currency:
+        policy.currency,
+      durationMinutes,
+      billableMinutes,
+      appliedHourlyRate:
+        policy.standardHourlyRate,
+      baseAmount:
+        durationAmount,
+      adjustmentsAmount,
+      finalAmount,
+      calculationDetails: {
+        model:
+          'BOOKING_PRICING_V2',
+        policyVersion:
+          policy.version,
+        serviceType:
+          input.serviceType,
+        requestedDurationMinutes:
+          durationMinutes,
+        billableMinutes,
+        freeMinutes,
+        ninthHourFreeApplied,
+        hourlyRate:
+          policy.standardHourlyRate,
+        durationAmount,
+        activities: {
+          count:
+            selectedActivities.length,
+          items:
+            selectedActivities,
+          subtotal:
+            activitySubtotal,
+          discount:
+            activityDiscountRule
+              ? {
+                  id:
+                    activityDiscountRule.id,
+                  name:
+                    activityDiscountRule.name,
+                  minimumActivities:
+                    activityDiscountRule.minimumActivities,
+                  discountType:
+                    activityDiscountRule.discountType,
+                  value:
+                    amountOf(
+                      activityDiscountRule.value,
+                    ),
+                  amount:
+                    activityDiscountAmount,
+                }
+              : null,
+          discountedSubtotal:
+            discountedActivitySubtotal,
+        },
+        recipients: {
+          count:
+            recipientCount,
+          additionalCount:
+            additionalRecipients,
+          pricingMode:
+            servicePolicy?.additionalRecipientMode ??
+            'NONE',
+          configuredValue:
+            amountOf(
+              servicePolicy?.additionalRecipientValue,
+            ),
+          amount:
+            recipientAdjustmentAmount,
+        },
+        schedule: {
+          adjustments:
+            scheduleAdjustments,
+          amount:
+            scheduleAdjustmentAmount,
+        },
+        generalDiscounts: {
+          items:
+            generalDiscountRows,
+          amount:
+            generalDiscountAmount,
+          maximumCombinedDiscountPercent:
+            maxCombinedPercent,
+        },
+        careSubtotalBeforeDiscounts:
+          careBeforeGeneralDiscount,
+        careAmount:
+          finalAmount,
+        clientTransportAmount:
+          0,
+        transportPending:
+          true,
+        clientTotal:
+          finalAmount,
+      } as Prisma.InputJsonValue,
     };
   }
 

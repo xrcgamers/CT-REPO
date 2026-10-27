@@ -27,7 +27,7 @@ async function parseJsonSafe(
 }
 
 export async function activateCaretaker(
-  activationId: string,
+  publicCode: string,
   code: string,
   password: string,
 ) {
@@ -45,7 +45,8 @@ export async function activateCaretaker(
       await fetch(
         `${API_BASE_URL}/auth/caretaker/activate`,
         {
-          method: 'POST',
+          method:
+            'POST',
 
           headers: {
             Accept:
@@ -55,15 +56,18 @@ export async function activateCaretaker(
               'application/json',
           },
 
-          body: JSON.stringify({
-            activationId:
-              activationId.trim(),
+          body:
+            JSON.stringify({
+              publicCode:
+                publicCode
+                  .trim()
+                  .toUpperCase(),
 
-            code:
-              code.trim(),
+              code:
+                code.trim(),
 
-            password,
-          }),
+              password,
+            }),
         },
       );
   } catch {

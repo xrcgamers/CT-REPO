@@ -58,6 +58,14 @@ export interface ServiceLocation {
   latitude: number;
   longitude: number;
   providerPlaceId?: string | null;
+
+  buildingName?: string | null;
+  apartmentNumber?: string | null;
+  landmark?: string | null;
+  accessInstructions?: string | null;
+
+  isDefault?: boolean;
+  active?: boolean;
 }
 
 export interface CreateServiceLocationPayload {
@@ -70,6 +78,14 @@ export interface CreateServiceLocationPayload {
   latitude: number;
   longitude: number;
   providerPlaceId?: string;
+
+  buildingName?: string;
+  apartmentNumber?: string;
+  landmark?: string;
+  accessInstructions?: string;
+
+  isDefault?: boolean;
+  allowDuplicate?: boolean;
 }
 
 export interface CreateBookingPayload {

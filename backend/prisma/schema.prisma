@@ -1,3 +1,5 @@
+// CARETAKE_PAYOUT_DESTINATION_REJECTION_V1
+// CARETAKE_UGANDA_BANK_PAYOUTS_V1_1
 // ============================================================
 // CARETAKE TARGET SCHEMA — BLOCK A
 // Identity, Caretakers, Availability, Locations,
@@ -69,6 +71,17 @@ enum CaretakerStatus {
   SUSPENDED_FROM_ASSIGNMENTS
   DEACTIVATED
   BANNED
+}
+
+enum CaretakerSetupRequirement {
+  PERSONAL_DETAILS
+  CONTACT_DETAILS
+  SERVICES
+  LANGUAGES
+  EXPERIENCE_BIO
+  EMERGENCY_CONTACT
+  PAYOUT_DESTINATION
+  PROFILE_PHOTO
 }
 
 enum CandidateStatus {
@@ -769,6 +782,8 @@ model User {
   clientSessions  Session[]  @relation("ClientSessions")
   clientContracts Contract[] @relation("ClientContracts")
 
+  contractClientPayments ContractClientPayment[]
+
   locations      ServiceLocation[]
   locationEvents LocationEvent[]
 
@@ -1100,6 +1115,9 @@ model CaretakerProfile {
   id     String @id @default(cuid())
   userId String @unique
 
+  // CARETAKE_PAYOUT_CADENCE_PHASE_A_V1
+  payoutCadence CaretakerPayoutCadence @default(WEEKLY)
+
   publicCode         String  @unique
   interviewReference String? @unique
 
@@ -1151,6 +1169,7 @@ model CaretakerProfile {
 
   services               CaretakerService[]
   languages              CaretakerLanguage[]
+  setupApprovals         CaretakerSetupApproval[]
   availabilityRules      AvailabilityRule[]
   availabilityExceptions AvailabilityException[]
   documents              CaretakerDocument[]
@@ -1174,7 +1193,10 @@ model CaretakerProfile {
   physicalPaymentsReceived PhysicalPaymentRecord[] @relation("PhysicalPaymentCaretaker")
   commissionObligations    CommissionObligation[]
   paymentTransactions      PaymentTransaction[]
-  companyAgreements        CompanyAgreement[]
+  contractSessionPayouts   ContractSessionPayout[]
+
+  payoutDestinations CaretakerPayoutDestination[]
+  companyAgreements  CompanyAgreement[]
 
   feedbackReceived Feedback[] @relation("FeedbackCaretaker")
 
@@ -1191,6 +1213,23 @@ model CaretakerProfile {
   @@index([rating])
   @@index([currentLocationAt])
   @@map("caretaker_profiles")
+}
+
+model CaretakerSetupApproval {
+  id           String                    @id @default(cuid())
+  caretakerId  String
+  requirement  CaretakerSetupRequirement
+  approved     Boolean                   @default(false)
+  approvedById String?
+  approvedAt   DateTime?
+  notes        String?
+  createdAt    DateTime                  @default(now())
+  updatedAt    DateTime                  @updatedAt
+  caretaker    CaretakerProfile          @relation(fields: [caretakerId], references: [id], onDelete: Cascade)
+
+  @@unique([caretakerId, requirement])
+  @@index([caretakerId, approved])
+  @@map("caretaker_setup_approvals")
 }
 
 // ============================================================
@@ -1449,6 +1488,15 @@ model ServiceLocation {
   latitude  Float
   longitude Float
 
+  buildingName         String?
+  apartmentNumber      String?
+  landmark             String?
+  accessInstructions   String?
+  normalizedAddressKey String?
+  isDefault            Boolean   @default(false)
+  active               Boolean   @default(true)
+  archivedAt           DateTime?
+
   providerPlaceId String?
 
   createdAt DateTime @default(now())
@@ -1465,6 +1513,8 @@ model ServiceLocation {
   @@index([serviceRegionId])
   @@index([city])
   @@index([district])
+  @@index([ownerId, normalizedAddressKey])
+  @@index([ownerId, active])
   @@map("service_locations")
 }
 
@@ -1635,6 +1685,12 @@ model Booking {
 
   conversation   Conversation?
   locationEvents LocationEvent[]
+
+  bookingKind          BookingKind @default(SINGLE_SERVICE)
+  locationSnapshotJson Json?
+  carePlanSnapshotJson Json?
+
+  careBlocks BookingCareBlock[]
 
   @@index([clientId])
   @@index([status])
@@ -1807,6 +1863,10 @@ model CareRecipient {
 
   client   User      @relation(fields: [clientId], references: [id], onDelete: Cascade)
   bookings Booking[]
+
+  attributeValues CareRecipientAttributeValue[]
+
+  bookingSelections BookingRecipientSelection[]
 
   @@index([clientId])
   @@index([clientId, isActive])
@@ -2182,6 +2242,7 @@ enum ContractFrequency {
 enum ContractStatus {
   DRAFT
   PENDING_STAFF_APPROVAL
+  PENDING_CLIENT_PAYMENT
   PENDING_CT_CONFIRMATION
   PENDING_CLIENT_ACCEPTANCE
   ACTIVE
@@ -2284,6 +2345,48 @@ enum TransactionStatus {
   FAILED
   CANCELLED
   PENDING_VERIFICATION
+}
+
+enum CaretakerPayoutMethodType {
+  MOBILE_MONEY
+  BANK
+}
+
+// CARETAKE_PAYOUT_CADENCE_PHASE_A_V1
+enum CaretakerPayoutCadence {
+  AFTER_EACH_SESSION
+  WEEKLY
+}
+
+enum MobileMoneyProvider {
+  MTN_MOMO
+  AIRTEL_MONEY
+}
+
+enum CaretakerPayoutDestinationStatus {
+  PENDING_VERIFICATION
+  ACTIVE
+  REJECTED
+  DISABLED
+}
+
+enum ContractSessionPayoutStatus {
+  PENDING
+  EARNED
+  PROCESSING
+  PAID
+  FAILED
+  HELD
+  CANCELLED
+}
+
+enum ContractOvertimeChargeStatus {
+  NOT_REQUIRED
+  PAYMENT_REQUIRED
+  PENDING_PAYMENT
+  PAID
+  CANCELLED
+  REFUNDED
 }
 
 enum LedgerEntryType {
@@ -2479,6 +2582,12 @@ model PricingPolicy {
 
   status PricingPolicyStatus @default(DRAFT)
 
+  name                           String?
+  copiedFromPolicyId             String?
+  publishedAt                    DateTime?
+  publishedByStaffId             String?
+  maximumCombinedDiscountPercent Decimal?  @db.Decimal(5, 2)
+
   currency String @default("UGX")
 
   standardHourlyRate Int @default(7000)
@@ -2518,6 +2627,11 @@ model PricingPolicy {
   updatedAt DateTime @updatedAt
 
   snapshots PricingSnapshot[]
+
+  servicePolicies   PricingServicePolicy[]
+  factors           PricingFactor[]
+  discountRules     PricingDiscountRule[]
+  contractDurations PricingContractDuration[]
 
   @@index([status])
   @@index([effectiveFrom])
@@ -2618,6 +2732,7 @@ model Contract {
 
   recipientName          String
   activityNames          Json
+  carePlanSnapshot       Json?
   sameCaretakerPreferred Boolean @default(true)
 
   approvedById  String?
@@ -2667,6 +2782,9 @@ model Contract {
   amendments        ContractAmendment[]
   billingPeriods    ContractBillingPeriod[]
   compensations     ContractCompensation[]
+  clientPayments    ContractClientPayment[]
+  sessionPayouts    ContractSessionPayout[]
+  overtimeCharges   ContractOvertimeCharge[]
 
   @@index([clientId])
   @@index([primaryCaretakerId])
@@ -2762,6 +2880,10 @@ model ContractSession {
   booking Booking?
 
   compensations ContractCompensation[]
+
+  sessionPayout ContractSessionPayout?
+
+  overtimeCharge ContractOvertimeCharge?
 
   // Financial allocations generated from this operational occurrence.
   billingAllocations ContractBillingAllocation[]
@@ -2859,6 +2981,7 @@ model ContractBillingPeriod {
   physicalPayments      PhysicalPaymentRecord[]
   commissionObligations CommissionObligation[]
   allocations           ContractBillingAllocation[]
+  clientPayments        ContractClientPayment[]
 
   @@unique([contractId, periodNumber])
   @@unique([contractId, periodStart])
@@ -2911,6 +3034,261 @@ model ContractBillingAllocation {
   @@index([caretakerId])
   @@index([serviceDate])
   @@map("contract_billing_allocations")
+}
+
+// ============================================================
+// CONTRACT CLIENT -> CARETAKE PAYMENT
+// ============================================================
+
+model ContractClientPayment {
+  id String @id @default(cuid())
+
+  publicCode String @unique
+
+  contractId              String
+  contractBillingPeriodId String?
+  overtimeChargeId        String?
+
+  clientId String
+
+  currency String @default("UGX")
+  amount   Int
+
+  provider TransactionProvider @default(FLUTTERWAVE)
+
+  providerTransactionId String? @unique
+  providerReference     String? @unique
+
+  status TransactionStatus @default(CREATED)
+
+  checkoutUrl String?
+
+  initiatedAt DateTime  @default(now())
+  completedAt DateTime?
+  failedAt    DateTime?
+  verifiedAt  DateTime?
+
+  providerPayload Json?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  contract Contract @relation(fields: [contractId], references: [id], onDelete: Cascade)
+
+  billingPeriod ContractBillingPeriod? @relation(fields: [contractBillingPeriodId], references: [id], onDelete: SetNull)
+
+  overtimeCharge ContractOvertimeCharge? @relation(fields: [overtimeChargeId], references: [id], onDelete: SetNull)
+
+  client User @relation(fields: [clientId], references: [id])
+
+  @@index([contractId])
+  @@index([contractBillingPeriodId])
+  @@index([overtimeChargeId])
+  @@index([clientId])
+  @@index([status])
+  @@index([createdAt])
+  @@map("contract_client_payments")
+}
+
+// ============================================================
+// CONTRACT SESSION OVERTIME
+// ============================================================
+
+model ContractOvertimeCharge {
+  id String @id @default(cuid())
+
+  contractId        String
+  contractSessionId String @unique
+
+  currency String @default("UGX")
+
+  requestedMinutes Int
+
+  normalPaidMinutes    Int
+  freeThresholdMinutes Int
+  billableMinutes      Int
+
+  overtimeHourlyRate Int
+
+  amountDue  Int
+  amountPaid Int @default(0)
+
+  status ContractOvertimeChargeStatus @default(NOT_REQUIRED)
+
+  paymentRequiredAt DateTime?
+  paidAt            DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  contract Contract @relation(fields: [contractId], references: [id], onDelete: Cascade)
+
+  contractSession ContractSession @relation(fields: [contractSessionId], references: [id], onDelete: Cascade)
+
+  clientPayments ContractClientPayment[]
+
+  @@index([contractId])
+  @@index([status])
+  @@map("contract_overtime_charges")
+}
+
+// ============================================================
+// CARETAKE -> CARETAKER CONTRACT SESSION PAYOUT
+// ============================================================
+
+model CaretakerPayoutDestination {
+  id String @id @default(cuid())
+
+  caretakerId String
+
+  type CaretakerPayoutMethodType
+
+  status CaretakerPayoutDestinationStatus @default(PENDING_VERIFICATION)
+
+  isDefault Boolean @default(false)
+
+  currency String @default("UGX")
+
+  mobileMoneyProvider MobileMoneyProvider?
+  mobileMoneyNumber   String?
+  mobileMoneyName     String?
+
+  bankName          String?
+  bankCode          String?
+  bankBranchCode    String?
+  bankAccountNumber String?
+  bankAccountName   String?
+
+  verifiedAt DateTime?
+  rejectedAt DateTime?
+  rejectionReason String?
+  disabledAt DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  caretaker CaretakerProfile @relation(fields: [caretakerId], references: [id], onDelete: Cascade)
+
+  @@index([caretakerId])
+  @@index([caretakerId, status])
+  @@index([caretakerId, isDefault])
+  @@map("caretaker_payout_destinations")
+}
+
+model ContractSessionPayout {
+  id String @id @default(cuid())
+
+  contractId        String
+  contractSessionId String @unique
+  caretakerId       String
+
+  currency String @default("UGX")
+
+  baseGrossAmount     Int
+  overtimeGrossAmount Int @default(0)
+
+  grossAmount Int
+
+  caretakeFeePercent Decimal @db.Decimal(5, 2)
+  caretakeFeeAmount  Int
+
+  netPayoutAmount Int
+
+  status ContractSessionPayoutStatus @default(PENDING)
+
+  earnedAt     DateTime?
+  processingAt DateTime?
+  paidAt       DateTime?
+  failedAt     DateTime?
+  heldAt       DateTime?
+
+  provider           TransactionProvider?
+  providerTransferId String?
+  providerReference  String?
+
+  // Immutable destination authorized by staff when this movement is released.
+  payoutDestinationSnapshot Json?
+
+  // Local concurrency claim. Once set, another request must recover/reconcile
+  // by provider reference rather than blindly creating another transfer.
+  transferClaimedAt DateTime?
+
+  // Last provider reconciliation attempt.
+  lastReconciledAt DateTime?
+
+  failureReason String?
+  holdReason    String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  contract Contract @relation(fields: [contractId], references: [id], onDelete: Cascade)
+
+  contractSession ContractSession @relation(fields: [contractSessionId], references: [id], onDelete: Cascade)
+
+  caretaker CaretakerProfile @relation(fields: [caretakerId], references: [id])
+
+  // Supplemental money movements, for example overtime paid after the
+  // original session payout has already become PAID.
+  supplements ContractPayoutSupplement[]
+
+  @@index([contractId])
+  @@index([caretakerId])
+  @@index([status])
+  @@index([earnedAt])
+  @@map("contract_session_payouts")
+}
+
+model ContractPayoutSupplement {
+  id String @id @default(cuid())
+
+  contractSessionPayoutId String
+  contractSessionId       String
+  caretakerId             String
+
+  currency String @default("UGX")
+
+  grossAmount Int
+
+  caretakeFeePercent Decimal @db.Decimal(5, 2)
+  caretakeFeeAmount  Int
+
+  netPayoutAmount Int
+
+  // Stable semantic reason. One late-overtime movement per base payout.
+  reason String
+
+  status ContractSessionPayoutStatus @default(EARNED)
+
+  earnedAt     DateTime?
+  processingAt DateTime?
+  paidAt       DateTime?
+  failedAt     DateTime?
+  heldAt       DateTime?
+
+  provider           TransactionProvider?
+  providerTransferId String?
+  providerReference  String?
+
+  payoutDestinationSnapshot Json?
+
+  transferClaimedAt DateTime?
+  lastReconciledAt  DateTime?
+
+  failureReason String?
+  holdReason    String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  payout ContractSessionPayout @relation(fields: [contractSessionPayoutId], references: [id], onDelete: Cascade)
+
+  @@unique([contractSessionPayoutId, reason])
+  @@index([contractSessionId])
+  @@index([caretakerId])
+  @@index([status])
+  @@index([earnedAt])
+  @@map("contract_payout_supplements")
 }
 
 // ============================================================
@@ -3814,4 +4192,524 @@ model CareCircleInvitation {
   @@index([inviteeEmail, status])
   @@index([inviteePhone, status])
   @@map("care_circle_invitations")
+}
+
+// ============================================================
+// CARETAKE SERVICE + PRICING FOUNDATION V15
+// Versioned service definitions + admin-owned pricing extensions.
+// ============================================================
+
+enum ServiceDefinitionStatus {
+  DRAFT
+  ACTIVE
+  RETIRED
+}
+
+enum ServiceRecipientMode {
+  NONE
+  SINGLE
+  MULTIPLE
+}
+
+enum ServiceDurationMode {
+  CLIENT_CHOOSES
+  CALCULATED_FROM_WORKLOAD
+}
+
+enum ServiceItemKind {
+  ACTIVITY
+  TASK
+  SUPPORT_NEED
+}
+
+enum ServiceRecipientScope {
+  SHARED
+  PER_RECIPIENT
+  EITHER
+}
+
+enum ServiceQuantityMode {
+  NONE
+  NUMBER
+  BAND
+  OPTION
+}
+
+enum ServiceQuestionAnswerType {
+  TEXT
+  INTEGER
+  BOOLEAN
+  SINGLE_CHOICE
+  MULTI_CHOICE
+}
+
+enum PricingFactorType {
+  ACTIVITY
+  TASK
+  RECIPIENT
+  SUPPORT
+  SCHEDULE
+  SUPPLY
+  ADDON
+}
+
+enum ServicePricingMethod {
+  INCLUDED
+  FIXED
+  PER_UNIT
+  PER_RECIPIENT
+  PER_HOUR
+  PER_OCCURRENCE
+  PERCENT
+}
+
+enum ServiceDiscountType {
+  PERCENT
+  FIXED
+}
+
+enum AdditionalRecipientPricingMode {
+  NONE
+  FIXED
+  PERCENT
+}
+
+model ServiceDefinition {
+  id String @id @default(cuid())
+
+  serviceType ServiceType
+  version     Int
+  status      ServiceDefinitionStatus @default(DRAFT)
+
+  displayName      String
+  shortDescription String?
+  clientIntroText  String?
+
+  recipientMode ServiceRecipientMode
+  durationMode  ServiceDurationMode
+
+  supportsRecurring    Boolean @default(true)
+  supportsCombinedCare Boolean @default(true)
+
+  copiedFromId     String?
+  publishedAt      DateTime?
+  createdByStaffId String
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  categories ServiceCategory[]
+
+  @@unique([serviceType, version])
+  @@index([serviceType, status])
+  @@index([publishedAt])
+  @@map("service_definitions")
+}
+
+model ServiceCategory {
+  id String @id @default(cuid())
+
+  serviceDefinitionId String
+  code                String
+  displayName         String
+  description         String?
+  active              Boolean @default(true)
+  sortOrder           Int     @default(0)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  serviceDefinition ServiceDefinition @relation(fields: [serviceDefinitionId], references: [id], onDelete: Cascade)
+  items             ServiceItem[]
+
+  @@unique([serviceDefinitionId, code])
+  @@index([serviceDefinitionId, active, sortOrder])
+  @@map("service_categories")
+}
+
+model ServiceItem {
+  id String @id @default(cuid())
+
+  serviceCategoryId String
+  code              String
+  displayName       String
+  description       String?
+
+  itemKind       ServiceItemKind
+  recipientScope ServiceRecipientScope @default(SHARED)
+  quantityMode   ServiceQuantityMode   @default(NONE)
+
+  minimumQuantity Int?
+  maximumQuantity Int?
+
+  allowsCustomAddon Boolean @default(false)
+  requiresNotes     Boolean @default(false)
+  active            Boolean @default(true)
+  sortOrder         Int     @default(0)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  category  ServiceCategory       @relation(fields: [serviceCategoryId], references: [id], onDelete: Cascade)
+  questions ServiceItemQuestion[]
+
+  @@unique([serviceCategoryId, code])
+  @@index([serviceCategoryId, active, sortOrder])
+  @@index([code])
+  @@map("service_items")
+}
+
+model ServiceItemQuestion {
+  id String @id @default(cuid())
+
+  serviceItemId String
+  code          String
+  prompt        String
+  helpText      String?
+
+  answerType ServiceQuestionAnswerType
+  required   Boolean                   @default(false)
+
+  minimumValue Int?
+  maximumValue Int?
+
+  active    Boolean @default(true)
+  sortOrder Int     @default(0)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  serviceItem ServiceItem             @relation(fields: [serviceItemId], references: [id], onDelete: Cascade)
+  options     ServiceQuestionOption[]
+
+  @@unique([serviceItemId, code])
+  @@index([serviceItemId, active, sortOrder])
+  @@map("service_item_questions")
+}
+
+model ServiceQuestionOption {
+  id String @id @default(cuid())
+
+  questionId  String
+  code        String
+  label       String
+  description String?
+  active      Boolean @default(true)
+  sortOrder   Int     @default(0)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  question ServiceItemQuestion @relation(fields: [questionId], references: [id], onDelete: Cascade)
+
+  @@unique([questionId, code])
+  @@index([questionId, active, sortOrder])
+  @@map("service_question_options")
+}
+
+model RecipientAttributeDefinition {
+  id String @id @default(cuid())
+
+  serviceType ServiceType
+  code        String
+  label       String
+  helpText    String?
+
+  answerType ServiceQuestionAnswerType
+  required   Boolean                   @default(false)
+  active     Boolean                   @default(true)
+  sortOrder  Int                       @default(0)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  values CareRecipientAttributeValue[]
+
+  @@unique([serviceType, code])
+  @@index([serviceType, active, sortOrder])
+  @@map("recipient_attribute_definitions")
+}
+
+model CareRecipientAttributeValue {
+  id String @id @default(cuid())
+
+  recipientId  String
+  definitionId String
+  valueJson    Json
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  recipient  CareRecipient                @relation(fields: [recipientId], references: [id], onDelete: Cascade)
+  definition RecipientAttributeDefinition @relation(fields: [definitionId], references: [id], onDelete: Cascade)
+
+  @@unique([recipientId, definitionId])
+  @@index([recipientId])
+  @@index([definitionId])
+  @@map("care_recipient_attribute_values")
+}
+
+model PricingServicePolicy {
+  id String @id @default(cuid())
+
+  pricingPolicyId String
+  serviceType     ServiceType
+
+  minimumDurationMinutes      Int?
+  durationIncrementMinutes    Int?
+  minimumActivities           Int?
+  maximumActivities           Int?
+  maximumChargeableActivities Int?
+
+  additionalRecipientMode  AdditionalRecipientPricingMode @default(NONE)
+  additionalRecipientValue Decimal?                       @db.Decimal(12, 2)
+
+  active Boolean @default(true)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  pricingPolicy PricingPolicy @relation(fields: [pricingPolicyId], references: [id], onDelete: Cascade)
+
+  @@unique([pricingPolicyId, serviceType])
+  @@index([serviceType, active])
+  @@map("pricing_service_policies")
+}
+
+model PricingFactor {
+  id String @id @default(cuid())
+
+  pricingPolicyId String
+  serviceType     ServiceType
+
+  code            String
+  serviceItemCode String?
+  displayName     String
+  description     String?
+
+  factorType    PricingFactorType
+  pricingMethod ServicePricingMethod
+
+  amount           Decimal? @db.Decimal(12, 2)
+  estimatedMinutes Int?
+
+  minimumQuantity Int?
+  maximumQuantity Int?
+
+  active    Boolean @default(true)
+  sortOrder Int     @default(0)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  pricingPolicy PricingPolicy         @relation(fields: [pricingPolicyId], references: [id], onDelete: Cascade)
+  options       PricingFactorOption[]
+
+  @@unique([pricingPolicyId, serviceType, code])
+  @@index([pricingPolicyId, serviceType, active, sortOrder])
+  @@index([serviceItemCode])
+  @@map("pricing_factors")
+}
+
+model PricingFactorOption {
+  id String @id @default(cuid())
+
+  pricingFactorId String
+  code            String
+  label           String
+
+  minimumQuantity Int?
+  maximumQuantity Int?
+
+  priceAdjustment  Decimal? @db.Decimal(12, 2)
+  estimatedMinutes Int?
+
+  active    Boolean @default(true)
+  sortOrder Int     @default(0)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  pricingFactor PricingFactor @relation(fields: [pricingFactorId], references: [id], onDelete: Cascade)
+
+  @@unique([pricingFactorId, code])
+  @@index([pricingFactorId, active, sortOrder])
+  @@map("pricing_factor_options")
+}
+
+model PricingDiscountRule {
+  id String @id @default(cuid())
+
+  pricingPolicyId String
+
+  name        String
+  description String?
+
+  discountType ServiceDiscountType
+  value        Decimal             @db.Decimal(12, 2)
+
+  startsAt DateTime?
+  endsAt   DateTime?
+
+  serviceTypes          Json?
+  weekdays              Json?
+  contractDurationCodes Json?
+  pricingFactorCodes    Json?
+
+  // Optional threshold for activity-count discounts.
+  minimumActivities Int?
+
+  // When true, the discount applies only to the activity subtotal.
+  appliesToActivitySubtotal Boolean @default(false)
+
+  firstBookingOnly Boolean @default(false)
+  stackable        Boolean @default(false)
+  priority         Int     @default(0)
+  active           Boolean @default(true)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  pricingPolicy PricingPolicy @relation(fields: [pricingPolicyId], references: [id], onDelete: Cascade)
+
+  @@index([pricingPolicyId, active, priority])
+  @@index([startsAt, endsAt])
+  @@map("pricing_discount_rules")
+}
+
+model PricingContractDuration {
+  id String @id @default(cuid())
+
+  pricingPolicyId String
+
+  code   String
+  label  String
+  months Int
+
+  discountType  ServiceDiscountType?
+  discountValue Decimal?             @db.Decimal(12, 2)
+
+  active    Boolean @default(true)
+  sortOrder Int     @default(0)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  pricingPolicy PricingPolicy @relation(fields: [pricingPolicyId], references: [id], onDelete: Cascade)
+
+  @@unique([pricingPolicyId, code])
+  @@index([pricingPolicyId, active, sortOrder])
+  @@map("pricing_contract_durations")
+}
+
+enum BookingKind {
+  SINGLE_SERVICE
+  COMBINED
+}
+
+enum BookingCustomAddonStatus {
+  REQUESTED
+  PENDING_REVIEW
+  PRICED
+  CLIENT_APPROVED
+  CLIENT_DECLINED
+}
+
+model BookingCareBlock {
+  id String @id @default(cuid())
+
+  bookingId   String
+  serviceType ServiceType
+  sortOrder   Int         @default(0)
+
+  serviceDefinitionId      String?
+  serviceDefinitionVersion Int?
+  pricingPolicyId          String?
+  pricingPolicyVersion     Int?
+
+  selectionSnapshot Json?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+
+  recipients   BookingRecipientSelection[]
+  items        BookingCareItem[]
+  customAddons BookingCustomAddon[]
+
+  @@index([bookingId, sortOrder])
+  @@index([serviceType])
+  @@map("booking_care_blocks")
+}
+
+model BookingRecipientSelection {
+  id String @id @default(cuid())
+
+  careBlockId String
+  recipientId String?
+
+  recipientSnapshot Json
+  overrideSnapshot  Json?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  careBlock       BookingCareBlock  @relation(fields: [careBlockId], references: [id], onDelete: Cascade)
+  recipient       CareRecipient?    @relation(fields: [recipientId], references: [id], onDelete: SetNull)
+  BookingCareItem BookingCareItem[]
+
+  @@unique([careBlockId, recipientId])
+  @@index([recipientId])
+  @@map("booking_recipient_selections")
+}
+
+model BookingCareItem {
+  id String @id @default(cuid())
+
+  careBlockId          String
+  recipientSelectionId String?
+
+  serviceItemCode     String
+  displayNameSnapshot String
+
+  quantity        Int?
+  optionCode      String?
+  answersSnapshot Json?
+  pricingSnapshot Json?
+
+  shared    Boolean @default(true)
+  sortOrder Int     @default(0)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  careBlock          BookingCareBlock           @relation(fields: [careBlockId], references: [id], onDelete: Cascade)
+  recipientSelection BookingRecipientSelection? @relation(fields: [recipientSelectionId], references: [id], onDelete: Cascade)
+
+  @@index([careBlockId, sortOrder])
+  @@index([recipientSelectionId])
+  @@index([serviceItemCode])
+  @@map("booking_care_items")
+}
+
+model BookingCustomAddon {
+  id String @id @default(cuid())
+
+  careBlockId String
+
+  label    String
+  quantity Int
+  status   BookingCustomAddonStatus @default(REQUESTED)
+
+  quotedAmount    Decimal? @db.Decimal(12, 2)
+  pricingSnapshot Json?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  careBlock BookingCareBlock @relation(fields: [careBlockId], references: [id], onDelete: Cascade)
+
+  @@index([careBlockId, status])
+  @@map("booking_custom_addons")
 }

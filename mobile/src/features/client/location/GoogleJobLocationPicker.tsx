@@ -1,3 +1,5 @@
+// CARETAKE_LOCATION_PICKER_LIST_ONLY_V1_2
+// CARETAKE_LOCATION_PICKER_LIST_ONLY_V1
 import * as Location from 'expo-location';
 import {
   useEffect,
@@ -29,10 +31,6 @@ import {
   getUserErrorMessage,
 } from '@/lib/user-error';
 
-import {
-  JobLocationMap,
-} from './JobLocationMap';
-
 export type JobLocationSelection = {
   coordinate: Coordinate;
   address: string;
@@ -53,12 +51,42 @@ type Props = {
   ): void;
 };
 
-function gpsAddress(
-  coordinate: Coordinate,
+function displayAddress(
+  value: string,
 ) {
-  return `GPS location · ${coordinate.latitude.toFixed(
-    6,
-  )}, ${coordinate.longitude.toFixed(6)}`;
+  const clean =
+    value.trim();
+
+  if (
+    !clean ||
+    /^GPS location/i.test(clean) ||
+    /^-?\d+(?:\.\d+)?\s*,\s*-?\d+(?:\.\d+)?$/.test(
+      clean,
+    )
+  ) {
+    return {
+      primary: 'Current location',
+      secondary:
+        'Exact pin saved for your caretaker',
+    };
+  }
+
+  const parts =
+    clean
+      .split(',')
+      .map(part => part.trim())
+      .filter(Boolean);
+
+  return {
+    primary:
+      parts[0] ?? clean,
+    secondary:
+      parts.length > 1
+        ? parts
+            .slice(1)
+            .join(', ')
+        : 'Exact pin saved for your caretaker',
+  };
 }
 
 export function GoogleJobLocationPicker({
@@ -76,15 +104,8 @@ export function GoogleJobLocationPicker({
     useState(false);
   const [locating, setLocating] =
     useState(false);
-  const [resolvingPin, setResolvingPin] =
-    useState(false);
   const [error, setError] =
     useState('');
-
-  const [
-    usingGpsFallback,
-    setUsingGpsFallback,
-  ] = useState(false);
 
   const sessionTokenRef =
     useRef(
@@ -98,6 +119,15 @@ export function GoogleJobLocationPicker({
     useMemo(
       () => coordinate,
       [coordinate],
+    );
+
+  const confirmedLocation =
+    useMemo(
+      () =>
+        coordinate
+          ? displayAddress(address)
+          : null,
+      [address, coordinate],
     );
 
   async function useCurrentLocation() {
@@ -134,21 +164,17 @@ export function GoogleJobLocationPicker({
 
       /*
        * Coordinates are authoritative.
-       *
-       * Lock them immediately so a Google reverse-geocoding
-       * outage, missing API key or temporary network failure
-       * never prevents the Client from confirming the job
-       * location.
+       * Use a human label while reverse geocoding runs.
        */
       onChange({
         coordinate: next,
-        address: gpsAddress(next),
+        address:
+          'Current location',
         providerPlaceId: null,
         source:
           'CURRENT_LOCATION',
       });
 
-      setUsingGpsFallback(true);
       setQuery('');
       setSuggestions([]);
 
@@ -169,21 +195,17 @@ export function GoogleJobLocationPicker({
           source:
             'CURRENT_LOCATION',
         });
-
-        setUsingGpsFallback(false);
       } catch {
         /*
-         * Keep the exact GPS destination. Google enriches
-         * the location when available; it does not own the
-         * booking coordinates.
+         * Exact coordinates remain on the booking even if
+         * the human-readable address cannot be enriched.
          */
-        setUsingGpsFallback(true);
       }
     } catch (e: unknown) {
       setError(
         getUserErrorMessage(
           e,
-          'We could not access your device location. Search Google Maps or choose the location manually.',
+          'We could not access your device location. Search for a place, landmark or address instead.',
         ),
       );
     } finally {
@@ -206,8 +228,11 @@ export function GoogleJobLocationPicker({
   }, [coordinate]);
 
   useEffect(() => {
+    const trimmed =
+      query.trim();
+
     if (
-      query.trim().length < 3
+      trimmed.length < 3
     ) {
       setSuggestions([]);
       setSearching(false);
@@ -223,7 +248,7 @@ export function GoogleJobLocationPicker({
 
         void autocompletePlaces(
           accessToken,
-          query,
+          trimmed,
           sessionTokenRef.current,
           bias,
         )
@@ -240,7 +265,7 @@ export function GoogleJobLocationPicker({
               setError(
                 getUserErrorMessage(
                   e,
-                  'We could not search Google Maps right now.',
+                  'We could not search locations right now.',
                 ),
               );
             }
@@ -250,7 +275,7 @@ export function GoogleJobLocationPicker({
               setSearching(false);
             }
           });
-      }, 320);
+      }, 280);
 
     return () => {
       cancelled = true;
@@ -292,8 +317,6 @@ export function GoogleJobLocationPicker({
           'GOOGLE_PLACE',
       });
 
-      setUsingGpsFallback(false);
-
       setQuery(
         resolved.address,
       );
@@ -305,53 +328,11 @@ export function GoogleJobLocationPicker({
       setError(
         getUserErrorMessage(
           e,
-          'We could not open that Google Maps place. Please choose another result.',
+          'We could not open that location. Please choose another result.',
         ),
       );
     } finally {
       setSearching(false);
-    }
-  }
-
-  async function movePin(
-    next: Coordinate,
-  ) {
-    onChange({
-      coordinate: next,
-      address: gpsAddress(next),
-      providerPlaceId: null,
-      source: 'MAP_PIN',
-    });
-
-    setUsingGpsFallback(true);
-    setResolvingPin(true);
-
-    try {
-      const resolved =
-        await reverseGeocode(
-          accessToken,
-          next,
-        );
-
-      onChange({
-        coordinate: next,
-        address:
-          resolved.address,
-        providerPlaceId:
-          resolved.placeId ??
-          null,
-        source: 'MAP_PIN',
-      });
-
-      setUsingGpsFallback(false);
-    } catch {
-      /*
-       * The moved pin itself is enough to execute the job.
-       * Keep exact coordinates and the GPS label.
-       */
-      setUsingGpsFallback(true);
-    } finally {
-      setResolvingPin(false);
     }
   }
 
@@ -360,10 +341,13 @@ export function GoogleJobLocationPicker({
       <View style={styles.searchShell}>
         <TextInput
           value={query}
-          onChangeText={setQuery}
+          onChangeText={value => {
+            setQuery(value);
+            setError('');
+          }}
           autoCapitalize="words"
           autoCorrect={false}
-          placeholder="Search Google Maps"
+          placeholder="Search place, landmark or address"
           placeholderTextColor={
             theme.colors.textTertiary
           }
@@ -381,12 +365,13 @@ export function GoogleJobLocationPicker({
 
       {suggestions.length > 0 ? (
         <View
+          accessibilityLabel="Location search results"
           style={
             styles.suggestions
           }
         >
           {suggestions.map(
-            suggestion => (
+            (suggestion, index) => (
               <Pressable
                 key={
                   suggestion.placeId
@@ -397,20 +382,71 @@ export function GoogleJobLocationPicker({
                     suggestion,
                   )
                 }
-                style={
-                  styles.suggestion
-                }
+                style={[
+                  styles.suggestion,
+                  index ===
+                    suggestions.length - 1 &&
+                    styles.suggestionLast,
+                ]}
               >
-                <Text
+                <View
                   style={
-                    styles.suggestionText
+                    styles.resultMarker
                   }
                 >
-                  {suggestion.text}
-                </Text>
+                  <Text
+                    style={
+                      styles.resultMarkerText
+                    }
+                  >
+                    •
+                  </Text>
+                </View>
+
+                <View
+                  style={styles.flex}
+                >
+                  <Text
+                    numberOfLines={2}
+                    style={
+                      styles.suggestionText
+                    }
+                  >
+                    {suggestion.text}
+                  </Text>
+                  <Text
+                    style={
+                      styles.suggestionMeta
+                    }
+                  >
+                    Tap to use this location
+                  </Text>
+                </View>
               </Pressable>
             ),
           )}
+        </View>
+      ) : query.trim().length >= 3 &&
+        !searching ? (
+        <View
+          style={
+            styles.emptyResults
+          }
+        >
+          <Text
+            style={
+              styles.emptyResultsTitle
+            }
+          >
+            No matching places found
+          </Text>
+          <Text
+            style={
+              styles.emptyResultsText
+            }
+          >
+            Try a nearby landmark, road, building or area name.
+          </Text>
         </View>
       ) : null}
 
@@ -453,107 +489,62 @@ export function GoogleJobLocationPicker({
               styles.currentMeta
             }
           >
-            Default for this booking only
+            Exact pin for this booking
           </Text>
         </View>
       </Pressable>
 
-      {coordinate ? (
-        <>
-          <JobLocationMap
-            coordinate={coordinate}
-            onCoordinateChange={
-              next =>
-                void movePin(next)
+      {confirmedLocation ? (
+        <View
+          style={
+            styles.confirmed
+          }
+        >
+          <View
+            style={
+              styles.confirmedDot
             }
           />
 
-          <View
-            style={
-              styles.confirmed
-            }
-          >
-            <View
+          <View style={styles.flex}>
+            <Text
               style={
-                styles.confirmedDot
+                styles.confirmedLabel
               }
-            />
-            <View style={styles.flex}>
+            >
+              CARE LOCATION
+            </Text>
+
+            <Text
+              numberOfLines={1}
+              style={
+                styles.confirmedAddress
+              }
+            >
+              {confirmedLocation.primary}
+            </Text>
+
+            <Text
+              numberOfLines={2}
+              style={
+                styles.confirmedMeta
+              }
+            >
+              {confirmedLocation.secondary}
+            </Text>
+
+            {providerPlaceId ? (
               <Text
                 style={
-                  styles.confirmedLabel
+                  styles.confirmedProvider
                 }
               >
-                JOB LOCATION
+                Google place confirmed
               </Text>
-              <Text
-                style={
-                  styles.confirmedAddress
-                }
-              >
-                {address ||
-                  'Selected care location'}
-              </Text>
-              {providerPlaceId &&
-              !usingGpsFallback ? (
-                <Text
-                  style={
-                    styles.confirmedMeta
-                  }
-                >
-                  Google Maps place confirmed
-                </Text>
-              ) : (
-                <Text
-                  style={
-                    styles.confirmedMeta
-                  }
-                >
-                  GPS coordinates locked
-                </Text>
-              )}
-
-              {usingGpsFallback ? (
-                <Text
-                  style={
-                    styles.fallbackMeta
-                  }
-                >
-                  Address lookup is unavailable. CareTake will use these exact coordinates for the job.
-                </Text>
-              ) : null}
-
-              {resolvingPin ? (
-                <Text
-                  style={
-                    styles.confirmedMeta
-                  }
-                >
-                  Looking up address…
-                </Text>
-              ) : null}
-            </View>
+            ) : null}
           </View>
-        </>
-      ) : (
-        <View style={styles.emptyMap}>
-          <Text
-            style={
-              styles.emptyTitle
-            }
-          >
-            Choose the care location
-          </Text>
-          <Text
-            style={
-              styles.emptyText
-            }
-          >
-            Current location is the default,
-            or search Google Maps above.
-          </Text>
         </View>
-      )}
+      ) : null}
 
       {error ? (
         <Text style={styles.error}>
@@ -562,10 +553,7 @@ export function GoogleJobLocationPicker({
       ) : null}
 
       <Text style={styles.privacy}>
-        CareTake stores the confirmed job
-        coordinates on this booking. Moving
-        your phone later does not move the
-        job location.
+        The client sees the place or landmark. CareTake keeps the exact coordinates for caretaker navigation.
       </Text>
     </View>
   );
@@ -576,6 +564,7 @@ const styles =
     wrapper: {
       gap: 12,
     },
+
     searchShell: {
       minHeight: 52,
       borderRadius: 18,
@@ -589,13 +578,16 @@ const styles =
       alignItems: 'center',
       gap: 10,
     },
+
     input: {
       flex: 1,
       minWidth: 0,
       ...theme.typography.body,
-      color: theme.colors.text,
+      color:
+        theme.colors.text,
       paddingVertical: 12,
     },
+
     suggestions: {
       overflow: 'hidden',
       borderRadius: 18,
@@ -605,19 +597,75 @@ const styles =
       backgroundColor:
         theme.colors.surface,
     },
+
     suggestion: {
-      minHeight: 48,
-      justifyContent: 'center',
+      minHeight: 64,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 10,
       paddingHorizontal: 14,
+      paddingVertical: 10,
       borderBottomWidth:
         StyleSheet.hairlineWidth,
       borderBottomColor:
         theme.colors.border,
     },
-    suggestionText: {
-      ...theme.typography.body,
-      color: theme.colors.text,
+
+    suggestionLast: {
+      borderBottomWidth: 0,
     },
+
+    resultMarker: {
+      width: 28,
+      height: 28,
+      borderRadius: 14,
+      alignItems: 'center',
+      justifyContent: 'center',
+      backgroundColor:
+        theme.colors.primarySoft,
+    },
+
+    resultMarkerText: {
+      ...theme.typography.title,
+      lineHeight: 20,
+      color:
+        theme.colors.primary,
+    },
+
+    suggestionText: {
+      ...theme.typography.bodyMedium,
+      color:
+        theme.colors.text,
+    },
+
+    suggestionMeta: {
+      ...theme.typography.caption,
+      color:
+        theme.colors.textSecondary,
+      marginTop: 2,
+    },
+
+    emptyResults: {
+      paddingHorizontal: 14,
+      paddingVertical: 16,
+      borderRadius: 18,
+      backgroundColor:
+        theme.colors.surfaceMuted,
+    },
+
+    emptyResultsTitle: {
+      ...theme.typography.bodyMedium,
+      color:
+        theme.colors.text,
+    },
+
+    emptyResultsText: {
+      ...theme.typography.caption,
+      color:
+        theme.colors.textSecondary,
+      marginTop: 3,
+    },
+
     currentButton: {
       minHeight: 58,
       paddingHorizontal: 14,
@@ -628,87 +676,85 @@ const styles =
       alignItems: 'center',
       gap: 12,
     },
+
     currentIcon: {
       ...theme.typography.title,
-      color: theme.colors.primary,
+      color:
+        theme.colors.primary,
     },
+
     currentTitle: {
       ...theme.typography.cardTitle,
-      color: theme.colors.text,
+      color:
+        theme.colors.text,
     },
+
     currentMeta: {
       ...theme.typography.caption,
       color:
         theme.colors.textSecondary,
       marginTop: 2,
     },
+
     confirmed: {
       flexDirection: 'row',
       alignItems: 'flex-start',
       gap: 10,
-      padding: 14,
+      paddingHorizontal: 14,
+      paddingVertical: 12,
       borderRadius: 18,
       backgroundColor:
         theme.colors.surfaceMuted,
     },
+
     confirmedDot: {
       width: 10,
       height: 10,
       borderRadius: 5,
       marginTop: 5,
       backgroundColor:
-        theme.colors.success,
+        theme.colors.primary,
     },
+
     confirmedLabel: {
       ...theme.typography.status,
-      color: theme.colors.primary,
+      color:
+        theme.colors.primary,
     },
+
     confirmedAddress: {
       ...theme.typography.bodyMedium,
-      color: theme.colors.text,
+      color:
+        theme.colors.text,
       marginTop: 2,
     },
+
     confirmedMeta: {
       ...theme.typography.caption,
       color:
         theme.colors.textSecondary,
       marginTop: 3,
     },
-    fallbackMeta: {
+
+    confirmedProvider: {
       ...theme.typography.caption,
       color:
-        theme.colors.textSecondary,
-      marginTop: 5,
-    },
-    emptyMap: {
-      minHeight: 180,
-      borderRadius: 24,
-      backgroundColor:
-        theme.colors.surfaceMuted,
-      padding: 24,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    emptyTitle: {
-      ...theme.typography.cardTitle,
-      color: theme.colors.text,
-    },
-    emptyText: {
-      ...theme.typography.secondary,
-      color:
-        theme.colors.textSecondary,
-      textAlign: 'center',
+        theme.colors.primary,
       marginTop: 4,
     },
+
     privacy: {
       ...theme.typography.caption,
       color:
         theme.colors.textSecondary,
     },
+
     error: {
       ...theme.typography.secondary,
-      color: theme.colors.danger,
+      color:
+        theme.colors.danger,
     },
+
     flex: {
       flex: 1,
       minWidth: 0,

@@ -1,13 +1,15 @@
 'use client';
 
+import { CaretakerSetupManagement } from '@/components/caretaker-setup-management';
+
 import { useParams } from 'next/navigation';
 
 import {
   CaretakerSuspendAction,
 } from '@/components/operations/caretaker-actions';
 import {
-  CaretakerServiceEditor,
-} from '@/components/operations/caretaker-service-editor';
+  CaretakerProfilePhotoPanel,
+} from '@/components/caretaker-profile-photo-panel';
 import {
   DataState,
 } from '@/components/data-state';
@@ -165,6 +167,18 @@ export default function CaretakerDetailPage() {
               </div>
             </section>
 
+            <CaretakerProfilePhotoPanel
+              caretakerId={
+                ct.id
+              }
+              operationalStatus={
+                ct.operationalStatus
+              }
+              onChanged={
+                hook.reload
+              }
+            />
+
             <section className="panel">
               <div className="panel-heading">
                 <h2>
@@ -210,69 +224,7 @@ export default function CaretakerDetailPage() {
               </div>
             </section>
 
-            <CaretakerServiceEditor
-              caretakerId={ct.id}
-              services={
-                ct.services ??
-                []
-              }
-              onChanged={
-                hook.reload
-              }
-            />
-
-            <section className="panel">
-              <div className="panel-heading">
-                <h2>
-                  Documents
-                </h2>
-                <span className="count-pill">
-                  {ct.documents
-                    ?.length ??
-                    0}
-                </span>
-              </div>
-
-              {(ct.documents ?? [])
-                .length === 0 ? (
-                <p className="muted">
-                  No documents recorded
-                  for this Caretaker.
-                </p>
-              ) : (
-                <div className="queue-list">
-                  {(ct.documents ??
-                    []).map(
-                    (doc) => (
-                      <div
-                        className="queue-row"
-                        key={doc.id}
-                      >
-                        <strong>
-                          {doc.type}
-                        </strong>
-
-                        <StatusBadge
-                          value={
-                            doc.verificationStatus ??
-                            doc.status ??
-                            'UNKNOWN'
-                          }
-                        />
-
-                        <span>
-                          {doc.expiresAt
-                            ? new Date(
-                                doc.expiresAt,
-                              ).toLocaleDateString()
-                            : 'No expiry'}
-                        </span>
-                      </div>
-                    ),
-                  )}
-                </div>
-              )}
-            </section>
+            <CaretakerSetupManagement caretakerId={ct.id} onChanged={hook.reload} />
 
             <section className="panel">
               <h2>

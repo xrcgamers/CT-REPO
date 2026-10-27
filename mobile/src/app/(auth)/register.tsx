@@ -1,11 +1,10 @@
-import { typography as careTypography } from '@/design/typography';
 import {
+  useEffect,
   useMemo,
   useState,
 } from 'react';
 
 import {
-  ActivityIndicator,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -17,1030 +16,878 @@ import {
 } from 'react-native';
 
 import {
-  router,
+  useRouter,
 } from 'expo-router';
-
-import {
-  SafeAreaView,
-} from 'react-native-safe-area-context';
-
-import {
-  registerClient,
-} from '@/lib/api';
 
 import {
   useAuth,
 } from '@/context/auth-context';
 
-import { useCaretakeTheme } from '@/hooks/use-caretake-theme';
+import {
+  startClientRegistration,
+  verifyClientRegistration,
+} from '@/lib/client-registration-api';
 
-type FieldName =
-  | 'firstName'
-  | 'lastName'
-  | 'email'
-  | 'phone'
-  | 'password'
-  | 'confirmPassword';
+type Step =
+  | 'DETAILS'
+  | 'VERIFY';
 
-type TouchedState =
-  Partial<
-    Record<
-      FieldName,
-      boolean
-    >
-  >;
-
-function normalizePhone(
+function validUgandaPhone(
   value: string,
 ) {
-  const phone =
-    value.trim();
+  const clean =
+    value.replace(
+      /[\s()-]/g,
+      '',
+    );
 
-  if (!phone) {
-    return undefined;
-  }
-
-  if (
-    /^07\d{8}$/.test(phone)
-  ) {
-    return `+256${phone.slice(1)}`;
-  }
-
-  return phone;
-}
-
-function validateEmail(
-  value: string,
-) {
-  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(
-    value.trim(),
+  return (
+    /^07\d{8}$/.test(
+      clean,
+    ) ||
+    /^\+2567\d{8}$/.test(
+      clean,
+    )
   );
-}
-
-function validatePhone(
-  value: string,
-) {
-  const phone =
-    value.trim();
-
-  if (!phone) {
-    return true;
-  }
-
-  return /^(?:0|\+256)7\d{8}$/.test(
-    phone,
-  );
-}
-
-function getErrorMessage(
-  error: unknown,
-) {
-  if (
-    error &&
-    typeof error === 'object'
-  ) {
-    const candidate =
-      error as {
-        message?: unknown;
-      };
-
-    if (
-      typeof candidate.message ===
-      'string'
-    ) {
-      return candidate.message;
-    }
-  }
-
-  return 'We could not create your account. Please try again.';
 }
 
 export default function RegisterScreen() {
-  const theme = useCaretakeTheme();
-  const styles = createStyles(theme);
+  const router =
+    useRouter();
+
   const {
-  signIn,
-} = useAuth();
+    signIn,
+  } =
+    useAuth();
 
-  const [
-    firstName,
-    setFirstName,
-  ] = useState('');
+  const [step, setStep] =
+    useState<Step>(
+      'DETAILS',
+    );
 
-  const [
-    lastName,
-    setLastName,
-  ] = useState('');
+  const [firstName, setFirstName] =
+    useState('');
 
-  const [
-    email,
-    setEmail,
-  ] = useState('');
+  const [lastName, setLastName] =
+    useState('');
 
-  const [
-    phone,
-    setPhone,
-  ] = useState('');
+  const [email, setEmail] =
+    useState('');
 
-  const [
-    password,
-    setPassword,
-  ] = useState('');
+  const [phone, setPhone] =
+    useState('');
+
+  const [password, setPassword] =
+    useState('');
 
   const [
     confirmPassword,
     setConfirmPassword,
-  ] = useState('');
-
-  const [
-    termsAccepted,
-    setTermsAccepted,
-  ] = useState(false);
-
-  const [
-    privacyAccepted,
-    setPrivacyAccepted,
-  ] = useState(false);
-
-  const [
-    touched,
-    setTouched,
   ] =
-    useState<TouchedState>({});
+    useState('');
+
+  const [terms, setTerms] =
+    useState(false);
+
+  const [privacy, setPrivacy] =
+    useState(false);
 
   const [
-    submitting,
-    setSubmitting,
-  ] = useState(false);
-
-  const [
-    formError,
-    setFormError,
+    registrationId,
+    setRegistrationId,
   ] =
-    useState<string | null>(
-      null,
-    );
+    useState('');
 
-  const errors =
-    useMemo(() => {
-      const next: Partial<
-        Record<
-          FieldName,
-          string
-        >
-      > = {};
+  const [code, setCode] =
+    useState('');
 
-      if (
-        !firstName.trim()
-      ) {
-        next.firstName =
-          'Enter your first name.';
-      }
+  const [
+    resendSeconds,
+    setResendSeconds,
+  ] =
+    useState(0);
 
-      if (
-        !lastName.trim()
-      ) {
-        next.lastName =
-          'Enter your last name.';
-      }
+  const [
+    developmentCode,
+    setDevelopmentCode,
+  ] =
+    useState('');
 
-      if (!email.trim()) {
-        next.email =
-          'Enter your email address.';
-      } else if (
-        !validateEmail(email)
-      ) {
-        next.email =
-          'Enter a valid email address.';
-      }
+  const [busy, setBusy] =
+    useState(false);
 
-      if (
-        !validatePhone(phone)
-      ) {
-        next.phone =
-          'Use 07XXXXXXXX or +2567XXXXXXXX.';
-      }
+  const [error, setError] =
+    useState('');
 
-      if (
-        password.length < 15
-      ) {
-        next.password =
-          'Use at least 15 characters.';
-      } else if (
-        password.length > 128
-      ) {
-        next.password =
-          'Password cannot exceed 128 characters.';
-      }
-
-      if (
-        !confirmPassword
-      ) {
-        next.confirmPassword =
-          'Confirm your password.';
-      } else if (
-        password !==
-        confirmPassword
-      ) {
-        next.confirmPassword =
-          'Passwords do not match.';
-      }
-
-      return next;
-    }, [
-      confirmPassword,
-      email,
-      firstName,
-      lastName,
-      password,
-      phone,
-    ]);
-
-  const formValid =
-    Object.keys(errors)
-      .length === 0 &&
-    termsAccepted &&
-    privacyAccepted;
-
-  function touch(
-    field: FieldName,
-  ) {
-    setTouched(
-      (current) => ({
-        ...current,
-        [field]: true,
-      }),
-    );
-  }
-
-  async function submit() {
+  useEffect(() => {
     if (
-      submitting ||
-      !formValid
+      resendSeconds <= 0
     ) {
-      setTouched({
-        firstName: true,
-        lastName: true,
-        email: true,
-        phone: true,
-        password: true,
-        confirmPassword: true,
-      });
-
       return;
     }
 
-    setSubmitting(true);
-    setFormError(null);
+    const timer =
+      setInterval(
+        () =>
+          setResendSeconds(
+            value =>
+              Math.max(
+                0,
+                value - 1,
+              ),
+          ),
+        1000,
+      );
+
+    return () =>
+      clearInterval(timer);
+  }, [resendSeconds]);
+
+  const emailClean =
+    useMemo(
+      () =>
+        email
+          .trim()
+          .toLowerCase(),
+      [email],
+    );
+
+  function validateDetails() {
+    if (
+      !firstName.trim() ||
+      !lastName.trim()
+    ) {
+      return 'Enter your first and last name.';
+    }
+
+    if (
+      !/^\S+@\S+\.\S+$/.test(
+        emailClean,
+      )
+    ) {
+      return 'Enter a valid email address.';
+    }
+
+    if (
+      !validUgandaPhone(
+        phone,
+      )
+    ) {
+      return 'Enter a valid Uganda mobile number such as 0700000000 or +256700000000.';
+    }
+
+    if (
+      password.length <
+      8
+    ) {
+      return 'Password must contain at least 8 characters.';
+    }
+
+    if (
+      password !==
+      confirmPassword
+    ) {
+      return 'Passwords do not match.';
+    }
+
+    if (!terms) {
+      return 'You must accept the Terms of Service.';
+    }
+
+    if (!privacy) {
+      return 'You must accept the Privacy Policy.';
+    }
+
+    return null;
+  }
+
+  async function sendCode() {
+    if (busy) return;
+
+    const validation =
+      validateDetails();
+
+    if (validation) {
+      setError(
+        validation,
+      );
+      return;
+    }
+
+    setBusy(true);
+    setError('');
 
     try {
-      const normalizedEmail =
-  email.trim().toLowerCase();
+      const response =
+        await startClientRegistration({
+          firstName:
+            firstName.trim(),
+          lastName:
+            lastName.trim(),
+          email:
+            emailClean,
+          phone:
+            phone.trim(),
+          password,
+          termsAccepted:
+            true,
+          privacyAccepted:
+            true,
+        });
 
-await registerClient({
-  firstName:
-    firstName.trim(),
+      setRegistrationId(
+        response.data.registrationId,
+      );
 
-  lastName:
-    lastName.trim(),
+      setDevelopmentCode(
+        response.data.developmentCode ??
+        '',
+      );
 
-  email:
-    normalizedEmail,
+      setResendSeconds(
+        response.data.resendAfterSeconds ??
+        60,
+      );
 
-  phone:
-    normalizePhone(
-      phone,
-    ),
-
-  password,
-
-  termsAccepted: true,
-  privacyAccepted: true,
-});
-
-/*
- * Reuse the application's canonical login
- * path so AuthContext state + SecureStore
- * persistence are established together.
- */
-await signIn(
-  normalizedEmail,
-  password,
-);
-
-router.replace(
-  '/(client)/home',
-);
-    } catch (error) {
-      setFormError(
-        getErrorMessage(
-          error,
-        ),
+      setCode('');
+      setStep('VERIFY');
+    } catch (e) {
+      setError(
+        e instanceof Error
+          ? e.message
+          : 'Could not start registration.',
       );
     } finally {
-      setSubmitting(false);
+      setBusy(false);
     }
   }
 
-  return (
-    <SafeAreaView
-      style={styles.safe}
-    >
+  async function resend() {
+    if (
+      busy ||
+      resendSeconds > 0
+    ) {
+      return;
+    }
+
+    await sendCode();
+  }
+
+  async function verify() {
+    if (busy) return;
+
+    if (
+      !/^\d{6}$/.test(
+        code.trim(),
+      )
+    ) {
+      setError(
+        'Enter the 6-digit verification code.',
+      );
+      return;
+    }
+
+    setBusy(true);
+    setError('');
+
+    try {
+      await verifyClientRegistration(
+        registrationId,
+        code,
+      );
+
+      /*
+       * Verification creates the account. Sign in through the normal
+       * auth context immediately afterwards so session persistence,
+       * refresh-token storage and role routing use the same proven path
+       * as every later login.
+       */
+      const session =
+        await signIn(
+          emailClean,
+          password,
+        );
+
+      if (
+        session.user.role !==
+        'CLIENT'
+      ) {
+        throw new Error(
+          'The new account is not a client account.',
+        );
+      }
+
+      router.replace(
+        '/(client)/home',
+      );
+    } catch (e) {
+      setError(
+        e instanceof Error
+          ? e.message
+          : 'Registration verification failed.',
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (
+    step === 'VERIFY'
+  ) {
+    return (
       <KeyboardAvoidingView
-        style={styles.flex}
+        style={styles.safe}
         behavior={
-          Platform.OS === 'ios'
+          Platform.OS ===
+          'ios'
             ? 'padding'
             : undefined
         }
       >
         <ScrollView
           keyboardShouldPersistTaps="handled"
-          showsVerticalScrollIndicator={
-            false
-          }
           contentContainerStyle={
             styles.content
           }
         >
           <Pressable
             accessibilityRole="button"
-            onPress={() =>
-              router.replace(
-                '/welcome',
-              )
-            }
-            style={
-              styles.backButton
-            }
+            disabled={busy}
+            onPress={() => {
+              setError('');
+              setStep('DETAILS');
+            }}
           >
-            <Text
-              style={
-                styles.backText
-              }
-            >
-              ‹ Back
+            <Text style={styles.back}>
+              ‹ Edit details
             </Text>
           </Pressable>
 
-          <View
-            style={styles.header}
-          >
-            <Text
-              style={
-                styles.eyebrow
-              }
-            >
-              CARETAKE
-            </Text>
+          <Text style={styles.title}>
+            Verify your phone
+          </Text>
 
-            <Text
-              style={styles.title}
-            >
-              Create your account
-            </Text>
+          <Text style={styles.body}>
+            We sent a 6-digit verification code to {phone.trim()}.
+          </Text>
 
-            <Text
-              style={
-                styles.subtitle
-              }
-            >
-              Set up your Client
-              account to arrange and
-              manage care.
-            </Text>
-          </View>
+          {developmentCode ? (
+            <View style={styles.devBox}>
+              <Text style={styles.devTitle}>
+                Development only
+              </Text>
 
-          {formError ? (
-            <View
-              style={
-                styles.errorBanner
-              }
-            >
-              <Text
-                style={
-                  styles.errorBannerText
-                }
-              >
-                {formError}
+              <Text style={styles.devText}>
+                Verification code: {developmentCode}
               </Text>
             </View>
           ) : null}
 
-          <View
-            style={styles.form}
-          >
-            <View
-              style={styles.nameRow}
-            >
-              <View
-                style={
-                  styles.nameField
-                }
-              >
-                <Field
-                  label="First name"
-                  value={firstName}
-                  onChangeText={
-                    setFirstName
-                  }
-                  onBlur={() =>
-                    touch(
-                      'firstName',
+          <View style={styles.card}>
+            <Text style={styles.label}>
+              Verification code
+            </Text>
+
+            <TextInput
+              value={code}
+              onChangeText={value =>
+                setCode(
+                  value
+                    .replace(
+                      /\D/g,
+                      '',
                     )
-                  }
-                  error={
-                    touched.firstName
-                      ? errors.firstName
-                      : undefined
-                  }
-                  autoCapitalize="words"
-                  autoComplete="given-name"
-                />
-              </View>
+                    .slice(
+                      0,
+                      6,
+                    ),
+                )
+              }
+              maxLength={6}
+              keyboardType="number-pad"
+              placeholder="123456"
+              style={styles.codeInput}
+              textAlign="center"
+            />
 
-              <View
-                style={
-                  styles.nameField
-                }
+            {error ? (
+              <Text
+                accessibilityRole="alert"
+                style={styles.error}
               >
-                <Field
-                  label="Last name"
-                  value={lastName}
-                  onChangeText={
-                    setLastName
-                  }
-                  onBlur={() =>
-                    touch(
-                      'lastName',
-                    )
-                  }
-                  error={
-                    touched.lastName
-                      ? errors.lastName
-                      : undefined
-                  }
-                  autoCapitalize="words"
-                  autoComplete="family-name"
-                />
-              </View>
-            </View>
-
-            <Field
-              label="Email"
-              value={email}
-              onChangeText={
-                setEmail
-              }
-              onBlur={() =>
-                touch('email')
-              }
-              error={
-                touched.email
-                  ? errors.email
-                  : undefined
-              }
-              keyboardType="email-address"
-              autoCapitalize="none"
-              autoCorrect={false}
-              autoComplete="email"
-            />
-
-            <Field
-              label="Phone number"
-              hint="Optional for now. Required before your first booking."
-              value={phone}
-              onChangeText={
-                setPhone
-              }
-              onBlur={() =>
-                touch('phone')
-              }
-              error={
-                touched.phone
-                  ? errors.phone
-                  : undefined
-              }
-              keyboardType="phone-pad"
-              autoComplete="tel"
-              placeholder="07XXXXXXXX"
-            />
-
-            <Field
-              label="Password"
-              hint="Use a passphrase of at least 15 characters."
-              value={password}
-              onChangeText={
-                setPassword
-              }
-              onBlur={() =>
-                touch(
-                  'password',
-                )
-              }
-              error={
-                touched.password
-                  ? errors.password
-                  : undefined
-              }
-              secureTextEntry
-              autoCapitalize="none"
-              autoCorrect={false}
-              autoComplete="new-password"
-            />
-
-            <Field
-              label="Confirm password"
-              value={
-                confirmPassword
-              }
-              onChangeText={
-                setConfirmPassword
-              }
-              onBlur={() =>
-                touch(
-                  'confirmPassword',
-                )
-              }
-              error={
-                touched.confirmPassword
-                  ? errors.confirmPassword
-                  : undefined
-              }
-              secureTextEntry
-              autoCapitalize="none"
-              autoCorrect={false}
-              autoComplete="new-password"
-            />
-
-            <ConsentRow
-              checked={
-                termsAccepted
-              }
-              onPress={() =>
-                setTermsAccepted(
-                  (current) =>
-                    !current,
-                )
-              }
-              prefix="I agree to the "
-              action="Terms of Service"
-            />
-
-            <ConsentRow
-              checked={
-                privacyAccepted
-              }
-              onPress={() =>
-                setPrivacyAccepted(
-                  (current) =>
-                    !current,
-                )
-              }
-              prefix="I acknowledge the "
-              action="Privacy Policy"
-            />
+                {error}
+              </Text>
+            ) : null}
 
             <Pressable
               accessibilityRole="button"
-              accessibilityState={{
-                disabled:
-                  !formValid ||
-                  submitting,
-              }}
-              disabled={
-                !formValid ||
-                submitting
-              }
-              onPress={() =>
-                void submit()
-              }
-              style={({ pressed }) => [
-                styles.submitButton,
-
-                (!formValid ||
-                  submitting) &&
-                  styles.submitDisabled,
-
-                pressed &&
-                  formValid &&
-                  !submitting &&
-                  styles.submitPressed,
+              disabled={busy}
+              style={[
+                styles.primary,
+                busy &&
+                  styles.disabled,
               ]}
+              onPress={() =>
+                void verify()
+              }
             >
-              {submitting ? (
-                <ActivityIndicator
-                  color={
-                    theme.colors.background
-                  }
-                />
-              ) : (
-                <Text
-                  style={
-                    styles.submitText
-                  }
-                >
-                  Create account
-                </Text>
-              )}
+              <Text style={styles.primaryText}>
+                {busy
+                  ? 'Verifying…'
+                  : 'Verify & create account'}
+              </Text>
             </Pressable>
 
-            <View
-              style={
-                styles.signInRow
+            <Pressable
+              accessibilityRole="button"
+              disabled={
+                busy ||
+                resendSeconds > 0
+              }
+              style={styles.secondary}
+              onPress={() =>
+                void resend()
               }
             >
-              <Text
-                style={
-                  styles.signInPrompt
-                }
-              >
-                Already have an
-                account?
+              <Text style={styles.secondaryText}>
+                {resendSeconds > 0
+                  ? `Resend code in ${resendSeconds}s`
+                  : 'Resend verification code'}
               </Text>
-
-              <Pressable
-                accessibilityRole="button"
-                onPress={() =>
-                  router.replace(
-                    '/login',
-                  )
-                }
-              >
-                <Text
-                  style={
-                    styles.signInLink
-                  }
-                >
-                  Sign in
-                </Text>
-              </Pressable>
-            </View>
+            </Pressable>
           </View>
         </ScrollView>
       </KeyboardAvoidingView>
-    </SafeAreaView>
-  );
-}
+    );
+  }
 
-interface FieldProps {
-  label: string;
-  hint?: string;
-  error?: string;
-  value: string;
-  onChangeText(
-    value: string,
-  ): void;
-  onBlur(): void;
-  placeholder?: string;
-  keyboardType?:
-    | 'default'
-    | 'email-address'
-    | 'phone-pad';
-  secureTextEntry?: boolean;
-  autoCapitalize?:
-    | 'none'
-    | 'sentences'
-    | 'words'
-    | 'characters';
-  autoCorrect?: boolean;
-  autoComplete?:
-    | 'email'
-    | 'tel'
-    | 'given-name'
-    | 'family-name'
-    | 'new-password';
-}
-
-function Field({
-  label,
-  hint,
-  error,
-  ...inputProps
-}: FieldProps) {
-  const theme = useCaretakeTheme();
-  const styles = createStyles(theme);
   return (
-    <View
-      style={
-        styles.fieldContainer
+    <KeyboardAvoidingView
+      style={styles.safe}
+      behavior={
+        Platform.OS === 'ios'
+          ? 'padding'
+          : undefined
       }
     >
-      <Text
-        style={styles.label}
-      >
-        {label}
-      </Text>
-
-      <TextInput
-        {...inputProps}
-        placeholderTextColor={
-          theme.colors.textSecondary
-        }
-        style={[
-          styles.input,
-          error
-            ? styles.inputError
-            : null,
-        ]}
-      />
-
-      {error ? (
-        <Text
-          style={styles.fieldError}
-        >
-          {error}
-        </Text>
-      ) : hint ? (
-        <Text
-          style={styles.hint}
-        >
-          {hint}
-        </Text>
-      ) : null}
-    </View>
-  );
-}
-
-function ConsentRow({
-  checked,
-  onPress,
-  prefix,
-  action,
-}: {
-  checked: boolean;
-  onPress(): void;
-  prefix: string;
-  action: string;
-}) {
-  const theme = useCaretakeTheme();
-  const styles = createStyles(theme);
-  return (
-    <Pressable
-      accessibilityRole="checkbox"
-      accessibilityState={{
-        checked,
-      }}
-      onPress={onPress}
-      style={styles.consentRow}
-    >
-      <View
-        style={[
-          styles.checkbox,
-          checked &&
-            styles.checkboxChecked,
-        ]}
-      >
-        {checked ? (
-          <Text
-            style={
-              styles.checkmark
-            }
-          >
-            ✓
-          </Text>
-        ) : null}
-      </View>
-
-      <Text
-        style={
-          styles.consentText
+      <ScrollView
+        keyboardShouldPersistTaps="handled"
+        contentContainerStyle={
+          styles.content
         }
       >
-        {prefix}
-        <Text
-          style={
-            styles.consentAction
+        <Pressable
+          accessibilityRole="button"
+          onPress={() =>
+            router.replace(
+              '/(auth)/login',
+            )
           }
         >
-          {action}
+          <Text style={styles.back}>
+            ‹ Back to sign in
+          </Text>
+        </Pressable>
+
+        <Text style={styles.title}>
+          Create client account
         </Text>
-      </Text>
-    </Pressable>
+
+        <Text style={styles.body}>
+          Create your CareTake client account, then verify your Uganda mobile number.
+        </Text>
+
+        <View style={styles.card}>
+          <View style={styles.row}>
+            <View style={styles.half}>
+              <Text style={styles.label}>
+                First name
+              </Text>
+
+              <TextInput
+                value={firstName}
+                onChangeText={
+                  setFirstName
+                }
+                autoCapitalize="words"
+                style={styles.input}
+              />
+            </View>
+
+            <View style={styles.half}>
+              <Text style={styles.label}>
+                Last name
+              </Text>
+
+              <TextInput
+                value={lastName}
+                onChangeText={
+                  setLastName
+                }
+                autoCapitalize="words"
+                style={styles.input}
+              />
+            </View>
+          </View>
+
+          <Text style={styles.label}>
+            Email
+          </Text>
+
+          <TextInput
+            value={email}
+            onChangeText={setEmail}
+            keyboardType="email-address"
+            autoCapitalize="none"
+            autoCorrect={false}
+            style={styles.input}
+          />
+
+          <Text style={styles.label}>
+            Uganda mobile number
+          </Text>
+
+          <TextInput
+            value={phone}
+            onChangeText={setPhone}
+            keyboardType="phone-pad"
+            placeholder="0700000000"
+            style={styles.input}
+          />
+
+          <Text style={styles.label}>
+            Password
+          </Text>
+
+          <TextInput
+            value={password}
+            onChangeText={
+              setPassword
+            }
+            secureTextEntry
+            autoCapitalize="none"
+            placeholder="At least 8 characters"
+            style={styles.input}
+          />
+
+          <Text style={styles.label}>
+            Confirm password
+          </Text>
+
+          <TextInput
+            value={
+              confirmPassword
+            }
+            onChangeText={
+              setConfirmPassword
+            }
+            secureTextEntry
+            autoCapitalize="none"
+            placeholder="Repeat password"
+            style={styles.input}
+          />
+
+          <Pressable
+            accessibilityRole="checkbox"
+            accessibilityState={{
+              checked: terms,
+            }}
+            style={styles.checkRow}
+            onPress={() =>
+              setTerms(
+                value =>
+                  !value,
+              )
+            }
+          >
+            <View
+              style={[
+                styles.checkbox,
+                terms &&
+                  styles.checkboxOn,
+              ]}
+            >
+              <Text style={styles.checkmark}>
+                {terms
+                  ? '✓'
+                  : ''}
+              </Text>
+            </View>
+
+            <Text style={styles.checkText}>
+              I accept the Terms of Service
+            </Text>
+          </Pressable>
+
+          <Pressable
+            accessibilityRole="checkbox"
+            accessibilityState={{
+              checked:
+                privacy,
+            }}
+            style={styles.checkRow}
+            onPress={() =>
+              setPrivacy(
+                value =>
+                  !value,
+              )
+            }
+          >
+            <View
+              style={[
+                styles.checkbox,
+                privacy &&
+                  styles.checkboxOn,
+              ]}
+            >
+              <Text style={styles.checkmark}>
+                {privacy
+                  ? '✓'
+                  : ''}
+              </Text>
+            </View>
+
+            <Text style={styles.checkText}>
+              I acknowledge the Privacy Policy
+            </Text>
+          </Pressable>
+
+          {error ? (
+            <Text
+              accessibilityRole="alert"
+              style={styles.error}
+            >
+              {error}
+            </Text>
+          ) : null}
+
+          <Pressable
+            accessibilityRole="button"
+            disabled={busy}
+            style={[
+              styles.primary,
+              busy &&
+                styles.disabled,
+            ]}
+            onPress={() =>
+              void sendCode()
+            }
+          >
+            <Text style={styles.primaryText}>
+              {busy
+                ? 'Sending code…'
+                : 'Continue & verify phone'}
+            </Text>
+          </Pressable>
+        </View>
+
+        <Text style={styles.help}>
+          Already have an account?
+        </Text>
+
+        <Pressable
+          accessibilityRole="button"
+          onPress={() =>
+            router.replace(
+              '/(auth)/login',
+            )
+          }
+        >
+          <Text style={styles.loginLink}>
+            Sign in
+          </Text>
+        </Pressable>
+      </ScrollView>
+    </KeyboardAvoidingView>
   );
 }
 
-function createStyles(theme: ReturnType<typeof useCaretakeTheme>) { return StyleSheet.create({
-    flex: {
-      flex: 1,
-    },
-
+const styles =
+  StyleSheet.create({
     safe: {
       flex: 1,
       backgroundColor:
-        theme.colors.background,
+        '#F7F8FA',
     },
 
     content: {
       flexGrow: 1,
-      width: '100%',
-      maxWidth: 620,
-      alignSelf: 'center',
       paddingHorizontal: 22,
-      paddingTop: 8,
-      paddingBottom: 44,
-    },
-
-    backButton: {
-      alignSelf: 'flex-start',
-      minHeight: 44,
+      paddingVertical: 28,
       justifyContent:
         'center',
     },
 
-    backText: {
-    ...careTypography.body,
-      color:
-        theme.colors.primary,
-    },
-
-    header: {
-      marginTop: 18,
-      marginBottom: 26,
-    },
-
-    eyebrow: {
-    ...careTypography.label,
-      color:
-        theme.colors.primary,
+    back: {
+      marginBottom: 24,
+      color: '#16697A',
+      fontWeight: '700',
+      fontSize: 15,
     },
 
     title: {
-    ...careTypography.headline,
-      marginTop: 9,
-      color:
-        theme.colors.text,
+      color: '#111827',
+      fontSize: 30,
+      lineHeight: 36,
+      fontWeight: '800',
     },
 
-    subtitle: {
-    ...careTypography.headline,
-      marginTop: 10,
-      color:
-        theme.colors.textSecondary,
+    body: {
+      marginTop: 8,
+      color: '#4B5563',
+      fontSize: 16,
+      lineHeight: 24,
     },
 
-    errorBanner: {
-      marginBottom: 18,
-      padding: 14,
-      borderRadius: 14,
+    card: {
+      marginTop: 22,
+      padding: 20,
+      gap: 10,
+      borderRadius: 20,
       borderWidth: 1,
-      borderColor:
-        theme.colors.danger,
-      backgroundColor:
-        theme.colors.surface,
+      borderColor: '#E5E7EB',
+      backgroundColor: '#FFFFFF',
     },
 
-    errorBannerText: {
-    ...careTypography.body,
-      color:
-        theme.colors.danger,
-    },
-
-    form: {
-      gap: 18,
-    },
-
-    nameRow: {
+    row: {
       flexDirection: 'row',
-      gap: 12,
+      gap: 10,
     },
 
-    nameField: {
+    half: {
       flex: 1,
-    },
-
-    fieldContainer: {
-      gap: 7,
     },
 
     label: {
-    ...careTypography.label,
-      color:
-        theme.colors.text,
+      marginTop: 7,
+      color: '#374151',
+      fontWeight: '700',
+      fontSize: 14,
     },
 
     input: {
-    ...careTypography.body,
-      minHeight: 52,
-      paddingHorizontal: 15,
-      borderRadius: 14,
+      minHeight: 50,
+      paddingHorizontal: 14,
+      borderRadius: 12,
       borderWidth: 1,
-      borderColor:
-        theme.colors.border,
-      backgroundColor:
-        theme.colors.surface,
-      color:
-        theme.colors.text,
+      borderColor: '#D1D5DB',
+      backgroundColor: '#FFFFFF',
+      color: '#111827',
+      fontSize: 16,
     },
 
-    inputError: {
-      borderColor:
-        theme.colors.danger,
+    codeInput: {
+      minHeight: 58,
+      paddingHorizontal: 14,
+      borderRadius: 12,
+      borderWidth: 1,
+      borderColor: '#D1D5DB',
+      backgroundColor: '#FFFFFF',
+      color: '#111827',
+      fontSize: 24,
+      fontWeight: '800',
+      letterSpacing: 8,
     },
 
-    fieldError: {
-    ...careTypography.body,
-      color:
-        theme.colors.danger,
-    },
-
-    hint: {
-    ...careTypography.caption,
-      color:
-        theme.colors.textSecondary,
-    },
-
-    consentRow: {
+    checkRow: {
       flexDirection: 'row',
-      alignItems: 'flex-start',
-      gap: 11,
-      minHeight: 44,
+      alignItems: 'center',
+      gap: 10,
+      paddingVertical: 5,
     },
 
     checkbox: {
-      width: 22,
-      height: 22,
-      marginTop: 1,
-      alignItems: 'center',
-      justifyContent:
-        'center',
+      width: 24,
+      height: 24,
       borderRadius: 6,
       borderWidth: 1,
-      borderColor:
-        theme.colors.border,
-      backgroundColor:
-        theme.colors.surface,
+      borderColor: '#9CA3AF',
+      alignItems: 'center',
+      justifyContent: 'center',
     },
 
-    checkboxChecked: {
-      borderColor:
-        theme.colors.primary,
-      backgroundColor:
-        theme.colors.primary,
+    checkboxOn: {
+      borderColor: '#16697A',
+      backgroundColor: '#16697A',
     },
 
     checkmark: {
-    ...careTypography.body,
-      color:
-        theme.colors.textInverse,
+      color: '#FFFFFF',
+      fontWeight: '900',
     },
 
-    consentText: {
-    ...careTypography.body,
+    checkText: {
       flex: 1,
-      color:
-        theme.colors.textSecondary,
+      color: '#374151',
+      fontSize: 14,
     },
 
-    consentAction: {
-    ...careTypography.button,
-      color:
-        theme.colors.primary,
+    primary: {
+      minHeight: 52,
+      marginTop: 10,
+      alignItems: 'center',
+      justifyContent: 'center',
+      paddingHorizontal: 18,
+      borderRadius: 14,
+      backgroundColor: '#16697A',
     },
 
-    submitButton: {
-      minHeight: 54,
+    primaryText: {
+      color: '#FFFFFF',
+      fontSize: 16,
+      fontWeight: '800',
+    },
+
+    secondary: {
+      minHeight: 48,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+
+    secondaryText: {
+      color: '#16697A',
+      fontWeight: '700',
+    },
+
+    disabled: {
+      opacity: 0.55,
+    },
+
+    error: {
+      color: '#B42318',
+      fontSize: 14,
+      lineHeight: 20,
+    },
+
+    devBox: {
+      marginTop: 16,
+      padding: 14,
+      borderRadius: 12,
+      backgroundColor: '#FFF7ED',
+      borderWidth: 1,
+      borderColor: '#FDBA74',
+    },
+
+    devTitle: {
+      fontWeight: '800',
+      color: '#9A3412',
+    },
+
+    devText: {
       marginTop: 4,
-      alignItems: 'center',
-      justifyContent:
-        'center',
-      borderRadius: 16,
-      backgroundColor:
-        theme.colors.primary,
+      color: '#9A3412',
     },
 
-    submitDisabled: {
-      opacity: 0.45,
+    help: {
+      marginTop: 18,
+      textAlign: 'center',
+      color: '#6B7280',
     },
 
-    submitPressed: {
-      opacity: 0.85,
+    loginLink: {
+      marginTop: 6,
+      textAlign: 'center',
+      color: '#16697A',
+      fontWeight: '800',
     },
-
-    submitText: {
-    ...careTypography.body,
-      color:
-        theme.colors.textInverse,
-    },
-
-    signInRow: {
-      flexDirection: 'row',
-      justifyContent:
-        'center',
-      alignItems: 'center',
-      gap: 6,
-      paddingTop: 5,
-    },
-
-    signInPrompt: {
-    ...careTypography.body,
-      color:
-        theme.colors.textSecondary,
-    },
-
-    signInLink: {
-    ...careTypography.button,
-      color:
-        theme.colors.primary,
-    },
-  }); }
+  });

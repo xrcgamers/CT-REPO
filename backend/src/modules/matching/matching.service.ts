@@ -1,3 +1,10 @@
+// CARETAKE_WITHDRAW_REMATCH_CLIENT_CANCEL_V1
+// CARETAKE_MATCHING_IMMEDIATE_ERROR_LOG_V1_1
+// CARETAKE_CONFIRM_MATCHING_IMMEDIATE_KICK_TYPE_FIX_V1
+// CARETAKE_CONFIRM_MATCHING_IMMEDIATE_KICK_V1
+// CARETAKE_MATCHING_TIMEOUT_STALE_CLEANUP_V1_1
+// CARETAKE_ASSIGNMENT_OFFER_NOTIFICATION_V1
+// CARETAKE_PRODUCTION_RUNTIME_HARDENING_V1
 import {
   BadRequestException,
   ConflictException,
@@ -13,6 +20,7 @@ import {
   BookingStatus,
   CommissionStatus,
   ContractSessionStatus,
+  NotificationType,
   CaretakerStatus,
   Prisma,
   ReservationStatus,
@@ -32,6 +40,9 @@ import { generalizeBookingLocation } from './location-privacy.util';
 import {
   CaretakerScheduleService,
 } from '../scheduling/caretaker-schedule.service';
+import {
+  NotificationService,
+} from '../communications/notification.service';
 
 const OFFER_SECONDS = 60;
 const CYCLE_SECONDS = 5 * 60;
@@ -50,6 +61,7 @@ export class MatchingService {
     private readonly pricingService: PricingService,
     private readonly distanceAllowanceService: DistanceAllowanceService,
     private readonly caretakerScheduleService: CaretakerScheduleService,
+    private readonly notifications: NotificationService,
   ) {}
 
   async scheduleDeferredMatching(
@@ -692,23 +704,46 @@ export class MatchingService {
   }
 
   async processExpiredMatchingCycles() {
-    const cutoff =
+    const now =
+      Date.now();
+
+    const matchingCutoff =
       new Date(
-        Date.now() -
+        now -
           CYCLE_SECONDS * 1000,
       );
 
     const overdue =
       await this.prisma.booking.findMany({
         where: {
-          status:
-            BookingStatus.MATCHING,
-          matchingCycleStartedAt: {
-            lte: cutoff,
-          },
+          OR: [
+            {
+              status:
+                BookingStatus.MATCHING,
+              matchingCycleStartedAt: {
+                lte:
+                  matchingCutoff,
+              },
+            },
+            {
+              /*
+               * SUBMITTED is transitional. If a crash or
+               * worker interruption leaves it here for a
+               * full matching window, close it instead of
+               * leaving the client waiting indefinitely.
+               */
+              status:
+                BookingStatus.SUBMITTED,
+              updatedAt: {
+                lte:
+                  matchingCutoff,
+              },
+            },
+          ],
         },
         select: {
           id: true,
+          status: true,
           matchingCycleNumber: true,
         },
         take: 100,
@@ -717,9 +752,35 @@ export class MatchingService {
     let expired =
       0;
 
-    for (
-      const booking of overdue
-    ) {
+    for (const booking of overdue) {
+      if (
+        booking.status ===
+        BookingStatus.SUBMITTED
+      ) {
+        const result =
+          await this.prisma.booking.updateMany({
+            where: {
+              id:
+                booking.id,
+              status:
+                BookingStatus.SUBMITTED,
+              updatedAt: {
+                lte:
+                  matchingCutoff,
+              },
+            },
+            data: {
+              status:
+                BookingStatus.EXPIRED,
+            },
+          });
+
+        expired +=
+          result.count;
+
+        continue;
+      }
+
       const result =
         await this.handleMatchingCycleTimeout(
           booking.id,
@@ -735,11 +796,44 @@ export class MatchingService {
       }
     }
 
+    /*
+     * An unconfirmed quote is abandoned client intent.
+     * After 24 hours, remove it from the active lifecycle
+     * without deleting the historical row.
+     */
+    const abandonedCutoff =
+      new Date(
+        now -
+          24 * 60 * 60 * 1000,
+      );
+
+    const abandoned =
+      await this.prisma.booking.updateMany({
+        where: {
+          status:
+            BookingStatus.AWAITING_CLIENT_CONFIRMATION,
+          quoteConfirmedAt:
+            null,
+          updatedAt: {
+            lte:
+              abandonedCutoff,
+          },
+        },
+        data: {
+          status:
+            BookingStatus.EXPIRED,
+          quoteExpiresAt:
+            null,
+        },
+      });
+
     return {
       success: true,
       scanned:
         overdue.length,
       expired,
+      abandonedExpired:
+        abandoned.count,
     };
   }
 
@@ -1254,9 +1348,47 @@ if (contractSessionConflict) {
       data: { availabilityStatus: AvailabilityStatus.AVAILABLE },
     });
 
-    const nextMatchingStep = await this.offerNextCandidate(
-      assignment.bookingId,
-    );
+    try {
+      await this.notifications.create({
+        userId:
+          assignment.booking.clientId,
+        type:
+          NotificationType.BOOKING_MATCHING,
+        title:
+          'Finding another caretaker',
+        body:
+          'Your previous caretaker is no longer available. Caretake is finding another available caretaker now.',
+        referenceType:
+          'BOOKING',
+        referenceId:
+          assignment.bookingId,
+        actionRequired:
+          false,
+        sendPush:
+          true,
+        data: {
+          bookingId:
+            assignment.bookingId,
+          route:
+            `/(client)/booking/${assignment.bookingId}`,
+          action:
+            'VIEW_BOOKING',
+          reason:
+            'CARETAKER_WITHDREW',
+        },
+      });
+    } catch {
+      /*
+       * Rematching is authoritative. Notification delivery must not prevent
+       * the replacement search from continuing.
+       */
+    }
+
+    const nextMatchingStep =
+      await this.offerNextCandidate(
+        assignment.bookingId,
+        [caretaker.id],
+      );
 
     return {
       success: true,
@@ -1334,10 +1466,42 @@ if (contractSessionConflict) {
       });
     }
 
-    if (booking.status !== BookingStatus.AWAITING_CLIENT_CONFIRMATION) {
+    /*
+     * Confirmation is an externally retried operation. A client may retry
+     * after the first POST committed but its response was lost, or a fast
+     * double-tap may reach the API after the first request moved the booking
+     * to MATCHING. Treat that already-confirmed state as success.
+     */
+    if (
+      booking.quoteConfirmedAt &&
+      (
+        booking.status === BookingStatus.MATCHING ||
+        booking.status === BookingStatus.CONFIRMED
+      )
+    ) {
+      return {
+        success: true,
+        idempotent: true,
+        message:
+          booking.status === BookingStatus.CONFIRMED
+            ? 'This booking is already confirmed.'
+            : 'This booking price was already confirmed and caretaker matching is in progress.',
+        data: {
+          bookingId: booking.id,
+          status: booking.status,
+        },
+      };
+    }
+
+    if (
+      booking.status !==
+      BookingStatus.AWAITING_CLIENT_CONFIRMATION
+    ) {
       throw new BadRequestException({
-        code: 'BOOKING_NOT_AWAITING_CONFIRMATION',
-        message: 'This booking is no longer waiting for price confirmation.',
+        code:
+          'BOOKING_NOT_AWAITING_CONFIRMATION',
+        message:
+          'This booking is no longer waiting for price confirmation.',
       });
     }
 
@@ -1422,20 +1586,74 @@ if (contractSessionConflict) {
         );
       }
 
-      const matching =
-        await this.offerNextCandidate(
-          bookingId,
+      /*
+       * CARETAKE_CONFIRM_MATCHING_HANDOFF_V1
+       *
+       * Confirmation is already durable at this point. Do not run candidate
+       * selection inside the confirmation HTTP request: a routing/pricing/
+       * eligibility failure must not make the Client believe confirmation
+       * failed after the Booking has already moved to MATCHING.
+       *
+       * Reuse the existing deferred-start queue as an immediate matching
+       * handoff. startMatching() is idempotent for an active MATCHING cycle
+       * and will call offerNextCandidate() in the worker.
+       */
+      await this.matchingQueue.scheduleDeferredMatching(
+        bookingId,
+        booking.requestedStartAt,
+        now,
+      );
+
+      /*
+       * CARETAKE_CONFIRM_MATCHING_IMMEDIATE_KICK_V1
+       *
+       * The durable queue remains the recovery path, but ordinary bookings
+       * must not depend on an immediate BullMQ job being consumed before the
+       * first caretaker offer is created.
+       *
+       * Kick candidate selection now after confirmation has already committed.
+       * Any exception is contained so the Client never receives a false
+       * confirmation failure. The queued job can safely retry because
+       * offerNextCandidate() is idempotent when an OFFERED attempt exists.
+       */
+      let matching: unknown = {
+        queued: true,
+        bookingId,
+      };
+
+      try {
+        matching =
+          await this.offerNextCandidate(
+            bookingId,
+          );
+      } catch (error) {
+        /*
+         * CARETAKE_MATCHING_IMMEDIATE_ERROR_LOG_V1_1
+         *
+         * Confirmation is already durable, so do not fail the Client's
+         * confirmation response here. But matching failures must never be
+         * silent: print the exact exception and booking id.
+         */
+        console.error(
+          '[matching] immediate candidate selection failed',
+          {
+            bookingId,
+            error:
+              error instanceof Error
+                ? {
+                    name: error.name,
+                    message: error.message,
+                    stack: error.stack,
+                  }
+                : error,
+          },
         );
+      }
 
       return {
         success: true,
         message:
-          matching &&
-          typeof matching === 'object' &&
-          'quoted' in matching &&
-          matching.quoted
-            ? 'A caretaker is available, but the transport amount changed. Review the updated price before we contact the caretaker.'
-            : 'Your booking is confirmed. Caretake is searching for an available caretaker.',
+          'Your booking is confirmed. Caretake is searching for an available caretaker.',
         data: {
           bookingId,
           matching,
@@ -1518,6 +1736,13 @@ if (contractSessionConflict) {
       expiresAt,
     );
 
+    await this.notifyCaretakerAssignmentOffer(
+      reservation.caretakerId,
+      bookingId,
+      attempt.id,
+      expiresAt,
+    );
+
     return {
       success: true,
       message: 'Your updated price is confirmed. Caretake is contacting the selected caretaker.',
@@ -1542,8 +1767,92 @@ if (contractSessionConflict) {
     for (const item of expired) await this.expireClientQuote(item.id);
     return { success: true, processed: expired.length };
   }
+  private async notifyCaretakerAssignmentOffer(
+    caretakerId: string,
+    bookingId: string,
+    attemptId: string,
+    expiresAt: Date,
+  ) {
+    try {
+      const caretaker =
+        await this.prisma.caretakerProfile.findUnique({
+          where: {
+            id: caretakerId,
+          },
+          select: {
+            userId: true,
+          },
+        });
 
-  private async offerNextCandidate(bookingId: string) {
+      if (!caretaker?.userId) {
+        return;
+      }
+
+      /*
+       * Idempotency: the same AssignmentAttempt must create at most one
+       * actionable caretaker notification even if matching is retried.
+       */
+      const existing =
+        await this.prisma.notification.findFirst({
+          where: {
+            userId: caretaker.userId,
+            type:
+              NotificationType.ASSIGNMENT_OFFER,
+            referenceType:
+              'ASSIGNMENT_ATTEMPT',
+            referenceId:
+              attemptId,
+          },
+          select: {
+            id: true,
+          },
+        });
+
+      if (existing) {
+        return;
+      }
+
+      await this.notifications.create({
+        userId:
+          caretaker.userId,
+        type:
+          NotificationType.ASSIGNMENT_OFFER,
+        title:
+          'New care request',
+        body:
+          'A nearby care request is waiting for you. Open Caretake to review it before the offer expires.',
+        referenceType:
+          'ASSIGNMENT_ATTEMPT',
+        referenceId:
+          attemptId,
+        actionRequired:
+          true,
+        sendPush:
+          true,
+        data: {
+          bookingId,
+          attemptId,
+          offerExpiresAt:
+            expiresAt.toISOString(),
+          route:
+            '/(caretaker)/caretake',
+          action:
+            'REVIEW_ASSIGNMENT_OFFER',
+        },
+      });
+    } catch {
+      /*
+       * Matching is authoritative. Notification persistence/push is
+       * best-effort and must never cancel a valid caretaker offer.
+       */
+    }
+  }
+
+
+  private async offerNextCandidate(
+    bookingId: string,
+    additionalExcludedCaretakerIds: string[] = [],
+  ) {
     const now = new Date();
     const booking = await this.prisma.booking.findUnique({
       where: { id: bookingId },
@@ -1605,7 +1914,14 @@ if (contractSessionConflict) {
     if (attempts.some((a) => a.status === AssignmentAttemptStatus.OFFERED)) {
       return { offered: false, reason: 'ACTIVE_OFFER_ALREADY_EXISTS' };
     }
-    const excluded = attempts.map((a) => a.caretakerId);
+    const excluded = [
+      ...new Set([
+        ...attempts.map(
+          (a) => a.caretakerId,
+        ),
+        ...additionalExcludedCaretakerIds,
+      ]),
+    ];
 
     for (let index = 0; index < BANDS.length; index++) {
       const band = BANDS[index];
@@ -2106,6 +2422,13 @@ if (contractSessionConflict) {
     await this.matchingQueue.scheduleOfferTimeout(
       result.attempt.id,
       bookingId,
+      expiresAt,
+    );
+
+    await this.notifyCaretakerAssignmentOffer(
+      caretakerId,
+      bookingId,
+      result.attempt.id,
       expiresAt,
     );
 

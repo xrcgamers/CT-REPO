@@ -287,3 +287,20 @@ export async function patchJson<T>(
     body: JSON.stringify(body),
   });
 }
+
+export async function getJson<T>(
+  path: string,
+) {
+  return apiFetch<T>(path, {
+    method: 'GET',
+  });
+}
+
+export async function deleteJson<T = any>(
+  path: string,
+) {
+  return apiFetch<T>(path, {
+    method: 'DELETE',
+  });
+}
+

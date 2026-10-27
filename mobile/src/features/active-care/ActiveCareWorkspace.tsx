@@ -13,6 +13,7 @@ import {
 } from 'react-native';
 
 import { mobileTheme as theme } from '@/design';
+import { CareTakeMapPreview } from '@/components/care/CareTakeMapPreview';
 import type {
   MobileSession,
   MobileSessionEvent,
@@ -386,6 +387,16 @@ export function ActiveCareWorkspace({
           </Text>
         </View>
       </View>
+
+      <CareTakeMapPreview
+        coordinate={{
+          latitude: Number(session.booking.serviceLocation.latitude),
+          longitude: Number(session.booking.serviceLocation.longitude),
+        }}
+        label={session.booking.serviceLocation.label || 'Care location'}
+        address={session.booking.serviceLocation.addressText}
+        height={220}
+      />
 
       <View style={styles.caretakerCard}>
         {caretakerPhoto ? (

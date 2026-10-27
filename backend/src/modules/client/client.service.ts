@@ -1,5 +1,6 @@
 import {
-  ForbiddenException,
+  BadRequestException,
+ForbiddenException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -490,15 +491,21 @@ export class ClientService {
     userId: string,
     recipientId: string,
   ) {
-    await this.assertRecipientOwnership(
-      userId,
-      recipientId,
-    );
-
-    await this.prisma.careRecipient.update({
+    const recipient = await this.prisma.careRecipient.findFirst({
       where: {
         id: recipientId,
+        clientId: userId,
+        deletedAt: null,
       },
+      select: { id: true },
+    });
+
+    if (!recipient) {
+      throw new NotFoundException('Care recipient not found');
+    }
+
+    await this.prisma.careRecipient.update({
+      where: { id: recipientId },
       data: {
         deletedAt: new Date(),
         isActive: false,
@@ -507,7 +514,7 @@ export class ClientService {
 
     return {
       success: true,
-      message: 'Care recipient removed successfully',
+      message: 'Care recipient removed from your list.',
     };
   }
 
@@ -516,6 +523,7 @@ export class ClientService {
       await this.prisma.serviceLocation.findMany({
         where: {
           ownerId: userId,
+          active: true,
         },
         select: {
           id: true,
@@ -529,12 +537,23 @@ export class ClientService {
           longitude: true,
           providerPlaceId: true,
           serviceRegionId: true,
+          buildingName: true,
+          apartmentNumber: true,
+          landmark: true,
+          accessInstructions: true,
+          isDefault: true,
+          active: true,
           createdAt: true,
           updatedAt: true,
         },
-        orderBy: {
-          updatedAt: 'desc',
-        },
+        orderBy: [
+          {
+            isDefault: 'desc',
+          },
+          {
+            updatedAt: 'desc',
+          },
+        ],
       });
 
     return {
@@ -547,128 +566,119 @@ export class ClientService {
     userId: string,
     dto: CreateServiceLocationDto,
   ) {
-    const label =
-      dto.label?.trim() || null;
+    const clean = (value?: string) =>
+      value?.trim() || undefined;
 
-    const addressText =
-      dto.addressText.trim();
+    const normalizedAddressKey = [
+      dto.addressText,
+      dto.buildingName,
+      dto.apartmentNumber,
+    ]
+      .map((value) =>
+        (value ?? '')
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim(),
+      )
+      .filter(Boolean)
+      .join('|');
 
-    const providerPlaceId =
-      dto.providerPlaceId?.trim() || null;
-
-    /*
-     * Provider place IDs are the strongest available
-     * persisted place identity.
-     */
-    if (providerPlaceId) {
-      const providerMatch =
+    if (!dto.allowDuplicate) {
+      const duplicate =
         await this.prisma.serviceLocation.findFirst({
           where: {
             ownerId: userId,
-            providerPlaceId,
+            active: true,
+            OR: [
+              ...(dto.providerPlaceId
+                ? [
+                    {
+                      providerPlaceId:
+                        dto.providerPlaceId.trim(),
+                    },
+                  ]
+                : []),
+              ...(normalizedAddressKey
+                ? [
+                    {
+                      normalizedAddressKey,
+                    },
+                  ]
+                : []),
+            ],
           },
-          orderBy: {
-            updatedAt: 'desc',
+          select: {
+            id: true,
+            label: true,
+            addressText: true,
           },
         });
 
-      if (providerMatch) {
-        return {
-          success: true,
+      if (duplicate) {
+        throw new BadRequestException({
+          code: 'SAVED_LOCATION_DUPLICATE',
           message:
-            'Existing service location reused',
-          data: providerMatch,
-        };
+            'You may already have this place saved.',
+          existingLocation: duplicate,
+        });
       }
     }
 
-    /*
-     * Distance by itself is NOT identity. Two households
-     * can be close together.
-     *
-     * For non-provider locations, require normalized
-     * address agreement as supporting evidence, then
-     * require coordinates to be within 2 km.
-     */
-    const candidates =
-      await this.prisma.serviceLocation.findMany({
-        where: {
-          ownerId: userId,
-        },
-        orderBy: {
-          updatedAt: 'desc',
-        },
-      });
-
-    const normalizedAddress =
-      addressText
-        .trim()
-        .toLocaleLowerCase()
-        .replace(/\s+/g, ' ');
-
-    const nearbyDuplicate =
-      candidates.find(
-        item => {
-          const candidateAddress =
-            item.addressText
-              .trim()
-              .toLocaleLowerCase()
-              .replace(/\s+/g, ' ');
-
-          if (
-            candidateAddress !==
-            normalizedAddress
-          ) {
-            return false;
+    const location =
+      await this.prisma.$transaction(
+        async (tx) => {
+          if (dto.isDefault) {
+            await tx.serviceLocation.updateMany({
+              where: {
+                ownerId: userId,
+                active: true,
+                isDefault: true,
+              },
+              data: {
+                isDefault: false,
+              },
+            });
           }
 
-          return (
-            haversineDistanceMeters(
-              dto.latitude,
-              dto.longitude,
-              item.latitude,
-              item.longitude,
-            ) <= 2_000
-          );
+          return tx.serviceLocation.create({
+            data: {
+              ownerId: userId,
+              label: clean(dto.label),
+              addressText:
+                dto.addressText.trim(),
+              city: clean(dto.city),
+              district: clean(dto.district),
+              region: clean(dto.region),
+              country:
+                clean(dto.country) ?? 'Uganda',
+              latitude: dto.latitude,
+              longitude: dto.longitude,
+              providerPlaceId:
+                clean(dto.providerPlaceId),
+              buildingName:
+                clean(dto.buildingName),
+              apartmentNumber:
+                clean(dto.apartmentNumber),
+              landmark:
+                clean(dto.landmark),
+              accessInstructions:
+                clean(dto.accessInstructions),
+              normalizedAddressKey:
+                normalizedAddressKey || null,
+              isDefault:
+                dto.isDefault ?? false,
+              active: true,
+              archivedAt: null,
+            },
+          });
         },
       );
 
-    if (nearbyDuplicate) {
-      return {
-        success: true,
-        message:
-          'Existing service location reused',
-        data: nearbyDuplicate,
-      };
-    }
-
-    const location =
-      await this.prisma.serviceLocation.create({
-        data: {
-          ownerId: userId,
-          label:
-            label ?? undefined,
-          addressText,
-          city: dto.city?.trim(),
-          district:
-            dto.district?.trim(),
-          region:
-            dto.region?.trim(),
-          country:
-            dto.country?.trim() ||
-            'Uganda',
-          latitude: dto.latitude,
-          longitude: dto.longitude,
-          providerPlaceId:
-            providerPlaceId ??
-            undefined,
-        },
-      });
-
     return {
       success: true,
-      message:
-        'Service location created successfully',
+      message: 'Saved place added',
       data: location,
     };
   }
@@ -683,55 +693,185 @@ export class ClientService {
       locationId,
     );
 
-    const location =
-      await this.prisma.serviceLocation.update({
+    const current =
+      await this.prisma.serviceLocation.findUnique({
         where: {
           id: locationId,
         },
-        data: {
-          label:
-            dto.label !== undefined
-              ? dto.label.trim()
-              : undefined,
-
-          addressText:
-            dto.addressText !== undefined
-              ? dto.addressText.trim()
-              : undefined,
-
-          city:
-            dto.city !== undefined
-              ? dto.city.trim()
-              : undefined,
-
-          district:
-            dto.district !== undefined
-              ? dto.district.trim()
-              : undefined,
-
-          region:
-            dto.region !== undefined
-              ? dto.region.trim()
-              : undefined,
-
-          country:
-            dto.country !== undefined
-              ? dto.country.trim()
-              : undefined,
-
-          latitude: dto.latitude,
-          longitude: dto.longitude,
-
-          providerPlaceId:
-            dto.providerPlaceId !== undefined
-              ? dto.providerPlaceId.trim()
-              : undefined,
-        },
       });
+
+    if (!current) {
+      throw new BadRequestException(
+        'Saved place was not found',
+      );
+    }
+
+    const clean = (value?: string | null) =>
+      value === null
+        ? undefined
+        : value?.trim() || undefined;
+
+    const nextAddress =
+      dto.addressText !== undefined
+        ? dto.addressText.trim()
+        : current.addressText;
+
+    const nextBuilding =
+      dto.buildingName !== undefined
+        ? dto.buildingName.trim()
+        : current.buildingName ?? '';
+
+    const nextApartment =
+      dto.apartmentNumber !== undefined
+        ? dto.apartmentNumber.trim()
+        : current.apartmentNumber ?? '';
+
+    const normalizedAddressKey = [
+      nextAddress,
+      nextBuilding,
+      nextApartment,
+    ]
+      .map((value) =>
+        (value ?? '')
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim(),
+      )
+      .filter(Boolean)
+      .join('|');
+
+    if (!dto.allowDuplicate) {
+      const nextProviderPlaceId =
+        dto.providerPlaceId !== undefined
+          ? dto.providerPlaceId.trim()
+          : current.providerPlaceId;
+
+      const duplicate =
+        await this.prisma.serviceLocation.findFirst({
+          where: {
+            ownerId: userId,
+            active: true,
+            id: {
+              not: locationId,
+            },
+            OR: [
+              ...(nextProviderPlaceId
+                ? [
+                    {
+                      providerPlaceId:
+                        nextProviderPlaceId,
+                    },
+                  ]
+                : []),
+              ...(normalizedAddressKey
+                ? [
+                    {
+                      normalizedAddressKey,
+                    },
+                  ]
+                : []),
+            ],
+          },
+          select: {
+            id: true,
+            label: true,
+            addressText: true,
+          },
+        });
+
+      if (duplicate) {
+        throw new BadRequestException({
+          code: 'SAVED_LOCATION_DUPLICATE',
+          message:
+            'You may already have this place saved.',
+          existingLocation: duplicate,
+        });
+      }
+    }
+
+    const location =
+      await this.prisma.$transaction(
+        async (tx) => {
+          if (dto.isDefault === true) {
+            await tx.serviceLocation.updateMany({
+              where: {
+                ownerId: userId,
+                active: true,
+                isDefault: true,
+                id: {
+                  not: locationId,
+                },
+              },
+              data: {
+                isDefault: false,
+              },
+            });
+          }
+
+          return tx.serviceLocation.update({
+            where: {
+              id: locationId,
+            },
+            data: {
+              label:
+                dto.label !== undefined
+                  ? clean(dto.label) ?? null
+                  : undefined,
+              addressText:
+                dto.addressText !== undefined
+                  ? dto.addressText.trim()
+                  : undefined,
+              city:
+                dto.city !== undefined
+                  ? clean(dto.city) ?? null
+                  : undefined,
+              district:
+                dto.district !== undefined
+                  ? clean(dto.district) ?? null
+                  : undefined,
+              region:
+                dto.region !== undefined
+                  ? clean(dto.region) ?? null
+                  : undefined,
+              country:
+                dto.country !== undefined
+                  ? clean(dto.country) ?? 'Uganda'
+                  : undefined,
+              latitude: dto.latitude,
+              longitude: dto.longitude,
+              providerPlaceId:
+                dto.providerPlaceId !== undefined
+                  ? clean(dto.providerPlaceId) ?? null
+                  : undefined,
+              buildingName:
+                dto.buildingName !== undefined
+                  ? clean(dto.buildingName) ?? null
+                  : undefined,
+              apartmentNumber:
+                dto.apartmentNumber !== undefined
+                  ? clean(dto.apartmentNumber) ?? null
+                  : undefined,
+              landmark:
+                dto.landmark !== undefined
+                  ? clean(dto.landmark) ?? null
+                  : undefined,
+              accessInstructions:
+                dto.accessInstructions !== undefined
+                  ? clean(dto.accessInstructions) ?? null
+                  : undefined,
+              normalizedAddressKey:
+                normalizedAddressKey || null,
+              isDefault: dto.isDefault,
+            },
+          });
+        },
+      );
 
     return {
       success: true,
-      message: 'Service location updated successfully',
+      message: 'Saved place updated',
       data: location,
     };
   }
@@ -740,43 +880,31 @@ export class ClientService {
     userId: string,
     locationId: string,
   ) {
-    await this.assertLocationOwnership(
-      userId,
-      locationId,
-    );
-
-    const usedByBooking =
-      await this.prisma.booking.count({
-        where: {
-          serviceLocationId: locationId,
-        },
-      });
-
-    const usedByContract =
-      await this.prisma.contract.count({
-        where: {
-          serviceLocationId: locationId,
-        },
-      });
-
-    if (
-      usedByBooking > 0 ||
-      usedByContract > 0
-    ) {
-      throw new ForbiddenException(
-        'This location is already attached to care history and cannot be deleted',
-      );
-    }
-
-    await this.prisma.serviceLocation.delete({
+    const location = await this.prisma.serviceLocation.findFirst({
       where: {
         id: locationId,
+        ownerId: userId,
+        active: true,
+      },
+      select: { id: true },
+    });
+
+    if (!location) {
+      throw new NotFoundException('Saved place not found');
+    }
+
+    await this.prisma.serviceLocation.update({
+      where: { id: locationId },
+      data: {
+        active: false,
+        archivedAt: new Date(),
+        isDefault: false,
       },
     });
 
     return {
       success: true,
-      message: 'Service location deleted successfully',
+      message: 'Place removed from your saved locations.',
     };
   }
 

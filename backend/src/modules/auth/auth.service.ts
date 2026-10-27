@@ -146,28 +146,71 @@ export class AuthService {
       });
     });
 
+    let delivery:
+      'SENT' |
+      'DEVELOPMENT_CODE' =
+        'SENT';
+
+    let developmentCode:
+      string |
+      undefined;
+
     try {
       await this.smsService.sendSms(
         phone,
         `Your Caretake verification code is ${code}. It expires in 10 minutes.`,
       );
     } catch (error) {
-      await this.prisma.pendingClientRegistration.update({
-        where: { id: pending.id },
-        data: { consumedAt: new Date() },
-      });
-      throw error;
+      if (
+        process.env.NODE_ENV ===
+        'production'
+      ) {
+        await this.prisma.pendingClientRegistration.update({
+          where: {
+            id:
+              pending.id,
+          },
+          data: {
+            consumedAt:
+              new Date(),
+          },
+        });
+
+        throw error;
+      }
+
+      delivery =
+        'DEVELOPMENT_CODE';
+
+      developmentCode =
+        code;
     }
 
     return {
       success: true,
-      message: 'Verification code sent',
+      message:
+        delivery === 'SENT'
+          ? 'Verification code sent'
+          : 'SMS is not configured. Development verification code generated for local testing.',
       data: {
-        registrationId: pending.id,
-        destination: this.maskPhone(phone),
-        codeExpiresInSeconds: 600,
-        registrationExpiresAt: expiresAt,
-        resendAfterSeconds: 60,
+        registrationId:
+          pending.id,
+        destination:
+          this.maskPhone(
+            phone,
+          ),
+        codeExpiresInSeconds:
+          600,
+        registrationExpiresAt:
+          expiresAt,
+        resendAfterSeconds:
+          60,
+        delivery,
+        ...(developmentCode
+          ? {
+              developmentCode,
+            }
+          : {}),
       },
     };
   }
@@ -1059,6 +1102,13 @@ export class AuthService {
         where: {
           id: userId,
         },
+
+        select: {
+          id: true,
+          firstName: true,
+          lastName: true,
+          role: true,
+        },
       });
 
     if (!existing) {
@@ -1095,46 +1145,25 @@ export class AuthService {
       );
     }
 
-    const phone =
-      dto.phone !== undefined
-        ? this.normalizeUgandanPhone(
-            dto.phone,
-          )
-        : undefined;
-
-    const phoneChanged =
-      phone !== undefined &&
-      phone !== existing.phone;
-
-    if (phoneChanged) {
-      const phoneOwner =
-        await this.prisma.user.findFirst({
-          where: {
-            phone,
-            id: {
-              not: userId,
-            },
-          },
-          select: {
-            id: true,
-          },
-        });
-
-      if (phoneOwner) {
-        throw new ConflictException(
-          'An account with this phone number already exists',
-        );
-      }
-    }
+    const changed =
+      (
+        firstName !== undefined &&
+        firstName !== existing.firstName
+      ) ||
+      (
+        lastName !== undefined &&
+        lastName !== existing.lastName
+      );
 
     const user =
       await this.prisma.$transaction(
-        async (tx) => {
+        async tx => {
           const updated =
             await tx.user.update({
               where: {
                 id: userId,
               },
+
               data: {
                 ...(firstName !== undefined
                   ? { firstName }
@@ -1143,40 +1172,37 @@ export class AuthService {
                 ...(lastName !== undefined
                   ? { lastName }
                   : {}),
-
-                ...(phone !== undefined
-                  ? {
-                      phone,
-                      ...(phoneChanged
-                        ? {
-                            phoneVerified:
-                              false,
-                          }
-                        : {}),
-                      authProviders: {
-                        set: Array.from(
-                          new Set([
-                            ...existing.authProviders,
-                            AuthProvider.PHONE,
-                          ]),
-                        ),
-                      },
-                    }
-                  : {}),
               },
             });
 
-          if (phoneChanged) {
-            await tx.oTP.updateMany({
-              where: {
-                userId,
-                type:
-                  OTPType.VERIFY_PHONE,
-                consumedAt: null,
-              },
+          if (changed) {
+            await tx.auditLog.create({
               data: {
-                consumedAt:
-                  new Date(),
+                actorId: userId,
+                actorRole: existing.role,
+
+                action:
+                  'PROFILE_NAME_UPDATED',
+
+                entityType:
+                  'User',
+
+                entityId:
+                  userId,
+
+                beforeValues: {
+                  firstName:
+                    existing.firstName,
+                  lastName:
+                    existing.lastName,
+                },
+
+                afterValues: {
+                  firstName:
+                    updated.firstName,
+                  lastName:
+                    updated.lastName,
+                },
               },
             });
           }
@@ -1235,7 +1261,7 @@ export class AuthService {
           phoneVerified: true,
           destination:
             this.maskPhone(
-              user.phone,
+              user.phone!,
             ),
         },
       };
@@ -1248,7 +1274,7 @@ export class AuthService {
           type:
             OTPType.VERIFY_PHONE,
           destination:
-            user.phone,
+            user.phone!,
           consumedAt: null,
         },
         orderBy: {
@@ -1301,11 +1327,14 @@ export class AuthService {
       async (tx) => {
         await tx.oTP.updateMany({
           where: {
-            userId,
-            type:
-              OTPType.VERIFY_PHONE,
-            consumedAt: null,
-          },
+          userId,
+          type:
+            OTPType.VERIFY_PHONE,
+          destination:
+            user.phone!,
+          consumedAt:
+            null,
+        },
           data: {
             consumedAt:
               new Date(),

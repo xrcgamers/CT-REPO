@@ -1,3 +1,4 @@
+// CARETAKE_ASSIGNMENT_OFFER_NOTIFICATION_V1
 import { Module } from '@nestjs/common';
 
 import {
@@ -7,6 +8,7 @@ import {
 import { RoutingModule } from '../routing/routing.module';
 import { TransportModule } from '../transport/transport.module';
 import { PricingModule } from '../pricing/pricing.module';
+import { CommunicationsModule } from '../communications/communications.module';
 
 import { MatchingController } from './matching.controller';
 import { MatchingProcessor } from './matching.processor';
@@ -25,6 +27,7 @@ import {
     RoutingModule,
     TransportModule,
     PricingModule,
+    CommunicationsModule,
   ],
 
   controllers: [

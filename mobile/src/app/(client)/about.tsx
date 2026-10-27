@@ -1,3 +1,4 @@
+import { router } from 'expo-router';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { ScreenHeader } from '@/features/client/components/ScreenHeader';
 import { useCaretakeTheme } from '@/hooks/use-caretake-theme';
@@ -14,7 +15,7 @@ export default function AboutScreen() {
   const styles = createStyles(theme);
   return (
     <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
-      <ScreenHeader title="About Caretake" subtitle="Understand the services before placing an order." />
+      <ScreenHeader title="About Caretake" subtitle="Understand the services before placing an order."  backTo="/(client)/account" />
       {sections.map(([title, body]) => (
         <View key={title} style={styles.card}>
           <Text style={styles.title}>{title}</Text>

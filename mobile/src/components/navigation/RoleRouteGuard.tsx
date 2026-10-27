@@ -1,18 +1,20 @@
 import { PropsWithChildren, useEffect } from 'react';
 import { router, useSegments } from 'expo-router';
 
-import { useAuthStore } from '@/stores/auth.store';
+import { useAuth } from '@/context/auth-context';
 
 /**
  * Enforces role ownership at the navigation boundary.
  *
- * Expo Router route groups are pathless on web. A stale browser URL or
- * an ambiguous group navigation must never leave a CLIENT inside the
- * Caretaker tree (or vice versa).
+ * Important:
+ * Expo Router route groups such as (client) and (caretaker) are pathless on web.
+ * The guard therefore uses the SAME auth source as the layouts instead of a
+ * second store, so role redirects cannot drift out of sync.
  */
-export function RoleRouteGuard({ children }: PropsWithChildren) {
-  const ready = useAuthStore((state) => state.ready);
-  const session = useAuthStore((state) => state.session);
+export function RoleRouteGuard({
+  children,
+}: PropsWithChildren) {
+  const { ready, session } = useAuth();
   const segments = useSegments();
 
   useEffect(() => {
@@ -21,21 +23,36 @@ export function RoleRouteGuard({ children }: PropsWithChildren) {
     const group = segments[0];
 
     if (!session) {
-      if (group === '(client)' || group === '(caretaker)') {
+      if (
+        group === '(client)' ||
+        group === '(caretaker)'
+      ) {
         router.replace('/welcome');
       }
+
       return;
     }
 
-    if (session.user.role === 'CLIENT' && group === '(caretaker)') {
+    if (
+      session.user.role === 'CLIENT' &&
+      group === '(caretaker)'
+    ) {
       router.replace('/(client)/home');
       return;
     }
 
-    if (session.user.role === 'CARETAKER' && group === '(client)') {
+    if (
+      session.user.role === 'CARETAKER' &&
+      group === '(client)'
+    ) {
       router.replace('/(caretaker)/caretake');
+      return;
     }
-  }, [ready, session, segments]);
+  }, [
+    ready,
+    session?.user.role,
+    segments.join('/'),
+  ]);
 
   return children;
 }
